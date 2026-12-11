@@ -510,6 +510,8 @@
       const [checkedOrder, setCheckedOrder] = useState(() => {
         try { const saved = localStorage.getItem(CHECKED_ORDER_KEY); return saved ? JSON.parse(saved) : {}; } catch (e) { return {}; }
       }); // 체크한 목록 순서: { docId: [origIdx, ...] }
+      const [kakaoNaviStatus, setKakaoNaviStatus] = useState('idle'); // 카카오내비 SDK 로드 상태: 'idle' | 'loading' | 'ready' | 'failed'
+      const kakaoNaviLoadRef = useRef(null); // 진행 중인 SDK 동적 로드 Promise (중복 로드 방지)
       const [selectedItemType, setSelectedItemType] = useState('쌀');
       const [autoDownloadExcel, setAutoDownloadExcel] = useState(() => {
         try { return localStorage.getItem(LOCAL_AUTO_DL_KEY) === 'true'; } catch (e) { return false; }
@@ -574,6 +576,33 @@
         } catch (e) { resolve(null); }
       });
 
+      // 카카오내비 SDK 동적 로더: 정적 <script>가 폰에서 늦게 뜨거나 막혔을 때 재시도
+      // 1차 URL 실패 시 대체 URL(developers.kakao.com, 301 리다이렉트 — 브라우저가 따라감)로 재시도
+      const KAKAO_NAVI_SDK_URLS = [
+        'https://t1.kakaocdn.net/kakao_js_sdk/2.7.2/kakao.min.js',
+        'https://developers.kakao.com/sdk/js/kakao.min.js',
+      ];
+      const loadKakaoNaviSdk = () => {
+        if (window.Kakao && window.Kakao.Navi) { setKakaoNaviStatus('ready'); return Promise.resolve(true); }
+        if (kakaoNaviLoadRef.current) return kakaoNaviLoadRef.current;
+        setKakaoNaviStatus('loading');
+        const tryLoad = (idx) => new Promise((resolve) => {
+          if (idx >= KAKAO_NAVI_SDK_URLS.length) return resolve(false);
+          const s = document.createElement('script');
+          s.src = KAKAO_NAVI_SDK_URLS[idx];
+          s.async = true;
+          s.onload = () => { if (window.Kakao && window.Kakao.Navi) return resolve(true); resolve(tryLoad(idx + 1)); };
+          s.onerror = () => resolve(tryLoad(idx + 1));
+          document.head.appendChild(s);
+        });
+        kakaoNaviLoadRef.current = tryLoad(0).then((ok) => {
+          setKakaoNaviStatus(ok ? 'ready' : 'failed');
+          if (!ok) kakaoNaviLoadRef.current = null; // 실패 시 다음 시도에서 다시 불러올 수 있게
+          return ok;
+        });
+        return kakaoNaviLoadRef.current;
+      };
+
       const ensureKakaoInit = () => {
         try {
           if (window.Kakao && !window.Kakao.isInitialized() && KAKAO_JS_KEY !== 'YOUR_KAKAO_JS_KEY') window.Kakao.init(KAKAO_JS_KEY);
@@ -584,7 +613,15 @@
       // 체크한 하차지를 카카오내비로 안내 (마지막 곳 = 최종 목적지, 앞의 곳들은 경유지 최대 3곳)
       const openKakaoNavi = async (places) => {
         if (!places || places.length === 0) { showToast('안내할 하차지가 없습니다.', 'error'); return; }
-        if (!window.Kakao || !window.Kakao.Navi) { showToast('카카오내비 SDK가 아직 로드되지 않았습니다. 잠시 후 다시 눌러주세요.', 'error'); return; }
+        if (!window.Kakao || !window.Kakao.Navi) {
+          // 정적 <script>가 폰에서 늦게 뜨거나 막혔을 수 있어 동적 로더로 재시도 (최대 약 8초 대기)
+          showToast('내비 SDK를 불러오는 중입니다…', 'info');
+          const loaded = await Promise.race([
+            loadKakaoNaviSdk(),
+            new Promise((resolve) => setTimeout(() => resolve(false), 8000)),
+          ]);
+          if (!loaded || !window.Kakao || !window.Kakao.Navi) { showToast('카카오내비 SDK를 불러오지 못했습니다. 네트워크 연결을 확인하고 다시 눌러주세요.', 'error'); return; }
+        }
         if (!ensureKakaoInit()) { showToast('카카오 SDK 초기화에 실패했습니다.', 'error'); return; }
         showToast('내비 경로를 준비하고 있습니다…', 'info');
         const withCoord = [];
@@ -620,12 +657,13 @@
         const fresh = selectedRows.filter(r => !knownSet.has(r.origIdx)).map(r => r.origIdx);
         return [...known, ...fresh];
       };
-      // 필터 상태에서도 다른 권역 순서가 날아가지 않도록 전체 저장 순서 안에서만 위치를 바꿈(swap)
-      const moveCheckedRowInSection = (docId, fullOrderedIdxs, sectionIdxs, origIdx, dir) => {
-        const pos = sectionIdxs.indexOf(origIdx);
+      // 체크 목록 순서 이동: 통합 목록 안에서 이웃과 위치를 바꿈(swap).
+      // 보이는 목록(필터 적용)과 전체 저장 순서를 구분해, 필터 상태에서도 다른 권역 순서가 날아가지 않음
+      const moveCheckedRow = (docId, fullOrderedIdxs, visibleIdxs, origIdx, dir) => {
+        const pos = visibleIdxs.indexOf(origIdx);
         const to = pos + dir;
-        if (pos < 0 || to < 0 || to >= sectionIdxs.length) return;
-        const swapTargetIdx = sectionIdxs[to];
+        if (pos < 0 || to < 0 || to >= visibleIdxs.length) return;
+        const swapTargetIdx = visibleIdxs[to];
         const full = [...fullOrderedIdxs];
         const i = full.indexOf(origIdx);
         const j = full.indexOf(swapTargetIdx);
@@ -649,6 +687,9 @@
       useEffect(() => {
         writeLocalStorage(LOCAL_AUTO_DL_KEY, String(autoDownloadExcel));
       }, [autoDownloadExcel]);
+
+      // 앱 시작 시 카카오내비 SDK 미리 불러오기 (버튼 누를 때 기다리지 않게)
+      useEffect(() => { loadKakaoNaviSdk(); }, []);
 
       // 선택 월 변경 시 저장된 월별 정산금 입력칸 동기화 (품목별 키, 기존 단일 키 폴백)
       useEffect(() => {
@@ -2342,13 +2383,13 @@
                     const orderedIdxs = getOrderedCheckedIdxs(activeDoc.id, selectedFilteredRows);
                     const orderedRows = orderedIdxs.map(i => selectedFilteredRows.find(r => r.origIdx === i)).filter(Boolean);
                     const fullOrderedIdxs = getOrderedCheckedIdxs(activeDoc.id, allRows.filter(r => r.selectedFlag));
-                    const todoRows = orderedRows.filter(r => !r.completedFlag);
-                    const doneRows = orderedRows.filter(r => r.completedFlag);
-                    const todoSacks = todoRows.reduce((acc, cur) => acc + cur.mySacksVal, 0);
-                    const doneSacks = doneRows.reduce((acc, cur) => acc + cur.doneSacksVal, 0);
-                    const todoIdxs = todoRows.map(r => r.origIdx);
-                    const doneIdxs = doneRows.map(r => r.origIdx);
-                    const renderCheckedCard = (row, seq, sectionIdxs, fullOrderedIdxs, sectionIsTodo) => (
+                    // 완료 항목도 제자리 유지: 하나의 통합 목록으로 렌더링 (섹션 분리 없음)
+                    const remainingRows = orderedRows.filter(r => !r.completedFlag);
+                    const completedRows = orderedRows.filter(r => r.completedFlag);
+                    const remainingSacks = remainingRows.reduce((acc, cur) => acc + cur.mySacksVal, 0);
+                    const completedSacks = completedRows.reduce((acc, cur) => acc + cur.doneSacksVal, 0);
+                    const orderedAllIdxs = orderedRows.map(r => r.origIdx);
+                    const renderCheckedCard = (row, seq, visibleIdxs, fullOrderedIdxs) => (
                           <div
                             key={row.origIdx}
                             className={`p-4 rounded-2xl shadow-sm border space-y-2.5 transition ${
@@ -2361,6 +2402,7 @@
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center space-x-1.5 mb-1 flex-wrap gap-y-1">
                                   <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${row.completedFlag ? 'bg-emerald-700 text-white' : 'bg-stone-800 text-amber-300'}`}>#{seq}</span>
+                                  {row.completedFlag && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-emerald-700 text-white">완료</span>}
                                   {row.isFixed && <Icon name="star" size={13} filled={true} className="text-amber-500" />}
                                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#f4eee4] text-stone-600">{row.resolvedRegion}</span>
                                   {row.isSplit && <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800">절반</span>}
@@ -2381,8 +2423,8 @@
                                   </div>
                                 )}
                                 <div className="flex gap-1 pt-1">
-                                  <button type="button" title="위로 이동" disabled={sectionIdxs.indexOf(row.origIdx) === 0} onClick={() => moveCheckedRowInSection(activeDoc.id, fullOrderedIdxs, sectionIdxs, row.origIdx, -1)} className="w-7 h-6 rounded-lg bg-[#f4eee4] text-stone-700 text-xs font-black flex items-center justify-center disabled:opacity-30 active:scale-95">↑</button>
-                                  <button type="button" title="아래로 이동" disabled={sectionIdxs.indexOf(row.origIdx) === sectionIdxs.length - 1} onClick={() => moveCheckedRowInSection(activeDoc.id, fullOrderedIdxs, sectionIdxs, row.origIdx, 1)} className="w-7 h-6 rounded-lg bg-[#f4eee4] text-stone-700 text-xs font-black flex items-center justify-center disabled:opacity-30 active:scale-95">↓</button>
+                                  <button type="button" title="위로 이동" disabled={visibleIdxs.indexOf(row.origIdx) === 0} onClick={() => moveCheckedRow(activeDoc.id, fullOrderedIdxs, visibleIdxs, row.origIdx, -1)} className="w-7 h-6 rounded-lg bg-[#f4eee4] text-stone-700 text-xs font-black flex items-center justify-center disabled:opacity-30 active:scale-95">↑</button>
+                                  <button type="button" title="아래로 이동" disabled={visibleIdxs.indexOf(row.origIdx) === visibleIdxs.length - 1} onClick={() => moveCheckedRow(activeDoc.id, fullOrderedIdxs, visibleIdxs, row.origIdx, 1)} className="w-7 h-6 rounded-lg bg-[#f4eee4] text-stone-700 text-xs font-black flex items-center justify-center disabled:opacity-30 active:scale-95">↓</button>
                                 </div>
                               </div>
                             </div>
@@ -2397,7 +2439,7 @@
                               }`}
                             >
                               <Icon name={row.completedFlag ? 'check-circle' : 'check-square'} size={15} className="mr-1.5" />
-                              {row.completedFlag ? '하차 완료됨 (터치 시 취소)' : '하차 완료 체크하기'}
+                              {row.completedFlag ? '완료 취소' : '하차 완료 체크하기'}
                             </button>
 
                             <div className="pt-1 border-t border-[#e8e1d7] space-y-1.5">
@@ -2421,28 +2463,15 @@
                           </div>
                         ) : (
                           <React.Fragment>
-                            <button type="button" onClick={() => openKakaoNavi(todoRows.length > 0 ? todoRows : orderedRows)} className="w-full bg-[#fee500] text-stone-900 py-3 rounded-2xl text-xs font-extrabold flex items-center justify-center shadow-sm active:scale-[0.98] transition">
-                              <Icon name="map-pin" size={15} className="mr-1.5" />
-                              {todoRows.length > 0 ? `카카오내비로 안내 · 남은 ${todoRows.length}곳 (${todoSacks}포)` : `카카오내비로 안내 (${orderedRows.length}곳)`}
-                            </button>
                             <div className="bg-[#fffdfa] rounded-2xl border border-[#e6dfd5] px-4 py-2.5 flex justify-between items-center">
-                              <span className="text-xs font-extrabold text-stone-800">돌려야 할 곳</span>
-                              <span className="text-[11px] font-extrabold text-amber-700">{todoRows.length}곳 · {todoSacks}포</span>
+                              <span className="text-xs font-extrabold text-stone-800">체크한 목록</span>
+                              <span className="text-[11px] font-extrabold">
+                                <span className="text-amber-700">남은 {remainingRows.length}곳 · {remainingSacks}포</span>
+                                <span className="text-stone-300 mx-1.5">|</span>
+                                <span className="text-emerald-700">완료 {completedRows.length}곳 · {completedSacks}포</span>
+                              </span>
                             </div>
-                            {todoRows.length === 0 ? (
-                              <p className="text-[11px] text-stone-400 text-center py-1">돌릴 곳이 없습니다. 모두 하차 완료했습니다.</p>
-                            ) : (
-                              todoRows.map((row, i) => renderCheckedCard(row, i + 1, todoIdxs, fullOrderedIdxs, true))
-                            )}
-                            <div className="bg-[#eef5f0] rounded-2xl border border-[#cde0d3] px-4 py-2.5 flex justify-between items-center">
-                              <span className="text-xs font-extrabold text-[#2c5e43]">돌린 곳 (하차완료)</span>
-                              <span className="text-[11px] font-extrabold text-emerald-700">{doneRows.length}곳 · {doneSacks}포</span>
-                            </div>
-                            {doneRows.length === 0 ? (
-                              <p className="text-[11px] text-stone-400 text-center py-1">아직 하차 완료한 곳이 없습니다.</p>
-                            ) : (
-                              doneRows.map((row, i) => renderCheckedCard(row, i + 1, doneIdxs, fullOrderedIdxs, false))
-                            )}
+                            {orderedRows.map((row, i) => renderCheckedCard(row, i + 1, orderedAllIdxs, fullOrderedIdxs))}
                           </React.Fragment>
                         )}
                       </div>
