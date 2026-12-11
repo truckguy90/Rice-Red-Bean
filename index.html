@@ -22,6 +22,9 @@
   <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"></script>
+  <!-- 카카오맵 + 카카오내비 (하차지 지도/내비 연동) -->
+  <script src="https://t1.kakaocdn.net/kakao_js_sdk/2.7.2/kakao.min.js"></script>
+  <script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=19ede2095ba8d77a938462d2d12787ce&libraries=services"></script>
 
   <style>
     @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
@@ -53,6 +56,12 @@
     const LOCAL_HISTORY_KEY = 'rice_red_bean_history_v3';
     const LOCAL_AUTO_DL_KEY = 'rice_red_bean_auto_dl_v3';
     const LOCAL_PAYOUTS_KEY = 'rice_red_bean_payouts_v3';
+    // 카카오 연동: 지도/내비 공용 JS 키 (다른 앱들과 같은 공개 웹 식별 키)
+    const KAKAO_JS_KEY = '19ede2095ba8d77a938462d2d12787ce';
+    // 주소 -> {x, y} 지오코딩 캐시 (카카오 지오코더 결과 저장)
+    const GEO_CACHE_KEY = 'rice_red_bean_geo_cache_v3';
+    // 체크한 목록 순서 저장: { docId: [origIdx, ...] }
+    const CHECKED_ORDER_KEY = 'rice_red_bean_checked_order_v3';
     const ALL_REGIONS = ['제주시', '신제주', '서쪽', '동쪽', '서귀포', '미분류'];
 
     // 현재 연-월 (YYYY-MM)
@@ -88,6 +97,8 @@
       const str = String(val).replace(/,/g, '').trim();
       const sackMatch = str.match(/(\d+(?:\.\d+)?)\s*포/);
       if (sackMatch) return Math.round(Number(sackMatch[1])) || 0;
+      // '400kg'처럼 포대 단위가 없는 kg 수치만 있으면 포대로 오인하지 않음 (0으로 처리)
+      if (/kg|킬로/i.test(str)) return 0;
       const numMatch = str.match(/\d+(?:\.\d+)?/);
       if (!numMatch) return 0;
       return Math.round(Number(numMatch[0])) || 0;
@@ -362,6 +373,100 @@
       }
     };
 
+    // 하차지 지도 (카카오맵): 주소를 지오코딩해 마커로 표시, 결과는 localStorage 캐시
+    const DeliveryMap = ({ rows }) => {
+      const mapRef = useRef(null);
+      const activeIwRef = useRef(null); // 열린 인포윈도우 1개만 유지
+      const [status, setStatus] = useState('지도를 준비하고 있습니다…');
+      const [mapOnlySelected, setMapOnlySelected] = useState(true); // 기본값: 선택한 하차지만 표시
+      const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const visibleRows = mapOnlySelected ? rows.filter(r => r.selectedFlag) : rows;
+      // 주소·업체명도 키에 포함해 주소 수정 시 지도가 즉시 갱신됨
+      const rowsKey = useMemo(() => visibleRows.map(r => r.origIdx + ':' + (r.completedFlag ? 1 : 0) + ':' + (r.mySacksVal || 0) + ':' + (r.totalRowSacks || 0) + ':' + (r.address || '') + ':' + (r.name || '') + ':' + (r.selectedFlag ? 1 : 0)).join('|'), [visibleRows]);
+
+      useEffect(() => {
+        let cancelled = false;
+        const init = async () => {
+          if (!window.kakao || !window.kakao.maps) {
+            if (!cancelled) setStatus('카카오맵 SDK가 로드되지 않았습니다. 네트워크 연결을 확인해주세요.');
+            return;
+          }
+          const targets = visibleRows.filter(r => r.address);
+          if (targets.length === 0) {
+            if (!cancelled) setStatus(mapOnlySelected ? '선택한 하차지가 없습니다. [전체]를 누르면 모든 하차지를 볼 수 있습니다.' : '지도에 표시할 주소가 없습니다.');
+            return;
+          }
+          if (!cancelled) setStatus('주소 ' + targets.length + '곳을 지도에 표시하고 있습니다…');
+          // 지오코더는 1번만 만들고, 지오 캐시는 루프 전에 1번만 읽어 재사용
+          const geocoder = window.kakao.maps.services ? new window.kakao.maps.services.Geocoder() : null;
+          let geoCache = {};
+          try { geoCache = JSON.parse(localStorage.getItem(GEO_CACHE_KEY) || '{}'); } catch (e) { geoCache = {}; }
+          let cacheDirty = false;
+          const points = [];
+          for (const r of targets) {
+            if (cancelled) return;
+            let coord = geoCache[r.address] || null;
+            if (!coord && geocoder) {
+              try {
+                coord = await new Promise((resolve) => {
+                  geocoder.addressSearch(r.address, (result, st) => {
+                    if (st === window.kakao.maps.services.Status.OK && result && result[0]) {
+                      resolve({ x: Number(result[0].x), y: Number(result[0].y) });
+                    } else resolve(null);
+                  });
+                });
+              } catch (e) { coord = null; }
+              if (coord) { geoCache[r.address] = coord; cacheDirty = true; }
+            }
+            if (coord) points.push({ name: r.name, address: r.address, selectedFlag: r.selectedFlag, mySacksVal: r.mySacksVal, totalRowSacks: r.totalRowSacks, completedFlag: r.completedFlag, x: coord.x, y: coord.y });
+          }
+          if (cacheDirty) { try { localStorage.setItem(GEO_CACHE_KEY, JSON.stringify(geoCache)); } catch (e) {} }
+          if (cancelled) return;
+          if (points.length === 0) { setStatus('주소를 지도 좌표로 바꾸지 못했습니다.'); return; }
+          if (!mapRef.current) return;
+          const center = new window.kakao.maps.LatLng(points[0].y, points[0].x);
+          const map = new window.kakao.maps.Map(mapRef.current, { center, level: 8 });
+          const bounds = new window.kakao.maps.LatLngBounds();
+          points.forEach(p => {
+            const pos = new window.kakao.maps.LatLng(p.y, p.x);
+            bounds.extend(pos);
+            const marker = new window.kakao.maps.Marker({ map, position: pos, title: p.name });
+            // 선택한 곳은 내가 돌릴 포대수, 미선택 곳은 전체 포대수 + '미선택' 표시 (0포 표시 방지)
+            const sacksText = p.selectedFlag ? (p.mySacksVal + '포') : ((p.totalRowSacks || 0) + '포 · 미선택');
+            const iw = new window.kakao.maps.InfoWindow({ content: '<div style="padding:8px 10px;font-size:12px;line-height:1.5;min-width:140px;"><b>' + escHtml(p.name) + '</b><br/>' + escHtml(p.address) + '<br/>' + sacksText + (p.completedFlag ? ' · 하차완료' : '') + '</div>', removable: true });
+            window.kakao.maps.event.addListener(marker, 'click', () => {
+              if (activeIwRef.current) activeIwRef.current.close();
+              activeIwRef.current = iw;
+              iw.open(map, marker);
+            });
+          });
+          // 지도 빈 공간을 누르면 열린 말풍선을 닫음
+          window.kakao.maps.event.addListener(map, 'click', () => {
+            if (activeIwRef.current) { activeIwRef.current.close(); activeIwRef.current = null; }
+          });
+          map.setBounds(bounds);
+          setStatus('지도 표시 완료 (' + points.length + '곳' + (targets.length - points.length > 0 ? ' · ' + (targets.length - points.length) + '곳 좌표 실패' : '') + ')');
+        };
+        init();
+        return () => { cancelled = true; };
+      }, [rowsKey]);
+
+      return (
+        <div className="bg-[#fffdfa] rounded-[24px] shadow-sm border border-[#e6dfd5] overflow-hidden">
+          <div className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-extrabold text-stone-700 flex items-center shrink-0"><Icon name="map-pin" size={15} className="mr-1.5 text-amber-700" />하차지 지도 ({visibleRows.filter(r => r.address).length}곳)</span>
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => setMapOnlySelected(true)} className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition ${mapOnlySelected ? 'bg-stone-800 text-white shadow-sm' : 'bg-[#f4eee4] text-stone-500'}`}>선택한 하차지만</button>
+              <button type="button" onClick={() => setMapOnlySelected(false)} className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition ${!mapOnlySelected ? 'bg-stone-800 text-white shadow-sm' : 'bg-[#f4eee4] text-stone-500'}`}>전체</button>
+            </div>
+            <span className="text-[11px] text-stone-400 font-bold text-right w-full">{status}</span>
+          </div>
+          <div ref={mapRef} className="w-full h-[380px] bg-[#f4eee4]"></div>
+          <p className="px-4 py-2.5 text-[11px] text-stone-400 leading-relaxed">마커를 누르면 업체명·주소·포대수가 뜹니다. 주소가 없는 곳은 지도에 표시되지 않습니다.</p>
+        </div>
+      );
+    };
+
     function App() {
       const [activeTab, setActiveTab] = useState('upload');
       const [dbStatus, setDbStatus] = useState('connecting');
@@ -388,7 +493,7 @@
           return saved ? JSON.parse(saved) : [];
         } catch (e) { return []; }
       });
-      // 월별 정산금(사장님께 받은 돈) 저장 맵: { 'YYYY-MM': number }
+      // 월별 정산금(사장님께 받은 돈) 저장 맵: { 'YYYY-MM': number, 'YYYY-MM:쌀': number, 'YYYY-MM:팥': number } (품목별 키, 기존 단일 키는 폴백으로 읽음)
       const [monthlyPayouts, setMonthlyPayouts] = useState(() => {
         try {
           const saved = localStorage.getItem(LOCAL_PAYOUTS_KEY);
@@ -399,7 +504,12 @@
       const [currentDocId, setCurrentDocId] = useState('');
       const [selectedDeliveryDocId, setSelectedDeliveryDocId] = useState('');
       const [deliveryRegionFilter, setDeliveryRegionFilter] = useState('전체');
-      const [deliveryViewMode, setDeliveryViewMode] = useState('table'); // 'table' (하차지 선택) | 'checked_list' (선택한 목록 & 하차 완료)
+      const [deliveryViewMode, setDeliveryViewMode] = useState('table'); // 'table' (하차지 선택) | 'checked_list' (선택한 목록 & 하차 완료) | 'map' (지도 보기)
+      const [deliveryOnlyFixed, setDeliveryOnlyFixed] = useState(false); // 나의 하차지: ★ 고정 방문업체만 보기
+      const [statsItemFilter, setStatsItemFilter] = useState('ALL'); // 월별통계 품목 필터 'ALL' | '쌀' | '팥'
+      const [checkedOrder, setCheckedOrder] = useState(() => {
+        try { const saved = localStorage.getItem(CHECKED_ORDER_KEY); return saved ? JSON.parse(saved) : {}; } catch (e) { return {}; }
+      }); // 체크한 목록 순서: { docId: [origIdx, ...] }
       const [selectedItemType, setSelectedItemType] = useState('쌀');
       const [autoDownloadExcel, setAutoDownloadExcel] = useState(() => {
         try { return localStorage.getItem(LOCAL_AUTO_DL_KEY) === 'true'; } catch (e) { return false; }
@@ -442,6 +552,88 @@
         toastTimerRef.current = setTimeout(() => setToast(null), 4000);
       };
 
+      // --- 카카오맵/내비 연동 + 체크 목록 순서 ---
+      const geocodeAddress = (address) => new Promise((resolve) => {
+        let cached = null;
+        try { const c = JSON.parse(localStorage.getItem(GEO_CACHE_KEY) || '{}'); cached = c[address] || null; } catch (e) {}
+        if (cached) return resolve(cached);
+        if (!window.kakao || !window.kakao.maps || !window.kakao.maps.services) return resolve(null);
+        try {
+          const geocoder = new window.kakao.maps.services.Geocoder();
+          geocoder.addressSearch(address, (result, st) => {
+            if (st === window.kakao.maps.services.Status.OK && result && result[0]) {
+              const coord = { x: Number(result[0].x), y: Number(result[0].y) };
+              try {
+                const c = JSON.parse(localStorage.getItem(GEO_CACHE_KEY) || '{}');
+                c[address] = coord;
+                localStorage.setItem(GEO_CACHE_KEY, JSON.stringify(c));
+              } catch (e) {}
+              resolve(coord);
+            } else resolve(null);
+          });
+        } catch (e) { resolve(null); }
+      });
+
+      const ensureKakaoInit = () => {
+        try {
+          if (window.Kakao && !window.Kakao.isInitialized() && KAKAO_JS_KEY !== 'YOUR_KAKAO_JS_KEY') window.Kakao.init(KAKAO_JS_KEY);
+        } catch (e) {}
+        return !!(window.Kakao && window.Kakao.isInitialized());
+      };
+
+      // 체크한 하차지를 카카오내비로 안내 (마지막 곳 = 최종 목적지, 앞의 곳들은 경유지 최대 3곳)
+      const openKakaoNavi = async (places) => {
+        if (!places || places.length === 0) { showToast('안내할 하차지가 없습니다.', 'error'); return; }
+        if (!window.Kakao || !window.Kakao.Navi) { showToast('카카오내비 SDK가 아직 로드되지 않았습니다. 잠시 후 다시 눌러주세요.', 'error'); return; }
+        if (!ensureKakaoInit()) { showToast('카카오 SDK 초기화에 실패했습니다.', 'error'); return; }
+        showToast('내비 경로를 준비하고 있습니다…', 'info');
+        const withCoord = [];
+        for (const p of places) {
+          if (!p.address) continue;
+          const coord = await geocodeAddress(p.address);
+          if (coord) withCoord.push({ name: p.name, x: coord.x, y: coord.y });
+        }
+        if (withCoord.length === 0) { showToast('주소를 찾을 수 없어 내비를 열 수 없습니다.', 'error'); return; }
+        // Kakao.Navi.start: name/x/y는 최종 목적지, viaPoints(최대 3곳)는 목적지 전에 들르는 경유지
+        const targets = withCoord.slice(0, 4); // 최대 4곳(경유지 3곳 + 목적지 1곳)
+        const dest = targets[targets.length - 1];
+        const viaPoints = targets.slice(0, -1).map(p => ({ name: p.name, x: p.x, y: p.y }));
+        if (withCoord.length > 4) showToast('최대 4곳(경유지 3곳 + 목적지 1곳)까지 전달됩니다.', 'info');
+        try {
+          window.Kakao.Navi.start({ name: dest.name, x: dest.x, y: dest.y, coordType: 'wgs84', ...(viaPoints.length > 0 ? { viaPoints } : {}) });
+        } catch (e) {
+          console.error('카카오내비 실행 실패:', e);
+          showToast('카카오내비를 실행하지 못했습니다.', 'error');
+        }
+      };
+
+      // 체크한 목록 순서 (같은 완료 그룹 안에서 ↑↓ 이동)
+      const saveCheckedOrder = (docId, orderedIdxs) => {
+        const newOrder = { ...checkedOrder, [docId]: orderedIdxs };
+        setCheckedOrder(newOrder);
+        try { localStorage.setItem(CHECKED_ORDER_KEY, JSON.stringify(newOrder)); } catch (e) {}
+      };
+      const getOrderedCheckedIdxs = (docId, selectedRows) => {
+        const saved = checkedOrder[docId] || [];
+        const known = saved.filter(i => selectedRows.some(r => r.origIdx === i));
+        const knownSet = new Set(known);
+        const fresh = selectedRows.filter(r => !knownSet.has(r.origIdx)).map(r => r.origIdx);
+        return [...known, ...fresh];
+      };
+      // 필터 상태에서도 다른 권역 순서가 날아가지 않도록 전체 저장 순서 안에서만 위치를 바꿈(swap)
+      const moveCheckedRowInSection = (docId, fullOrderedIdxs, sectionIdxs, origIdx, dir) => {
+        const pos = sectionIdxs.indexOf(origIdx);
+        const to = pos + dir;
+        if (pos < 0 || to < 0 || to >= sectionIdxs.length) return;
+        const swapTargetIdx = sectionIdxs[to];
+        const full = [...fullOrderedIdxs];
+        const i = full.indexOf(origIdx);
+        const j = full.indexOf(swapTargetIdx);
+        if (i < 0 || j < 0) return;
+        const tmp = full[i]; full[i] = full[j]; full[j] = tmp;
+        saveCheckedOrder(docId, full);
+      };
+
       const currentDoc = useMemo(() => history.find(h => h.id === currentDocId) || null, [history, currentDocId]);
 
       // 고정 방문업체 총 개수
@@ -458,11 +650,11 @@
         writeLocalStorage(LOCAL_AUTO_DL_KEY, String(autoDownloadExcel));
       }, [autoDownloadExcel]);
 
-      // 선택 월 변경 시 저장된 월별 정산금 입력칸 동기화
+      // 선택 월 변경 시 저장된 월별 정산금 입력칸 동기화 (품목별 키, 기존 단일 키 폴백)
       useEffect(() => {
-        const savedVal = monthlyPayouts[calcMonth];
+        const savedVal = getPayoutFor(calcMonth, calcMonthlyItemFilter);
         setCalcMonthlyAmountInput(savedVal ? String(savedVal) : '');
-      }, [calcMonth, monthlyPayouts]);
+      }, [calcMonth, monthlyPayouts, calcMonthlyItemFilter]);
 
       // 3. Firebase Auth & Firestore 실시간 동기화
       useEffect(() => {
@@ -635,17 +827,30 @@
       };
 
       // 월별 정산금(사장님께 받은 돈) 저장 및 클라우드 동기화
-      const saveMonthlyPayout = async (ym, rawAmount) => {
+      // 정산금 키는 품목별로 분리 (YYYY-MM:쌀 / YYYY-MM:팥, 전체는 YYYY-MM).
+      // 기존 YYYY-MM 단일 키로 저장된 값은 쌀/팥 조회 시 폴백으로 읽어 기존 데이터가 날아가지 않게 함.
+      const payoutKeyFor = (ym, item) => (item === '쌀' || item === '팥') ? (ym + ':' + item) : ym;
+      const getPayoutFor = (ym, item) => {
+        if (item === '쌀' || item === '팥') {
+          const v = monthlyPayouts[ym + ':' + item];
+          if (v !== undefined && v !== null) return Number(v) || 0;
+          return Number(monthlyPayouts[ym]) || 0; // 기존 단일 키 폴백
+        }
+        return Number(monthlyPayouts[ym]) || 0;
+      };
+      const saveMonthlyPayout = async (ym, rawAmount, itemType = 'ALL') => {
         const numericVal = parseInt(String(rawAmount || '').replace(/[^0-9]/g, ''), 10) || 0;
+        const key = payoutKeyFor(ym, itemType);
+        const itemLabel = (itemType === '쌀' || itemType === '팥') ? (itemType + ' ') : '';
         const nextPayouts = { ...monthlyPayouts };
-        if (numericVal > 0) nextPayouts[ym] = numericVal;
-        else delete nextPayouts[ym];
+        if (numericVal > 0) nextPayouts[key] = numericVal;
+        else delete nextPayouts[key];
 
         setMonthlyPayouts(nextPayouts);
         writeLocalStorage(LOCAL_PAYOUTS_KEY, JSON.stringify(nextPayouts));
 
         if (!dbRef.current) {
-          showToast(numericVal > 0 ? `${ym} 정산금 ${numericVal.toLocaleString()}원 저장 (로컬)` : `${ym} 정산금이 초기화되었습니다.`, "info");
+          showToast(numericVal > 0 ? `${ym} ${itemLabel}정산금 ${numericVal.toLocaleString()}원 저장 (로컬)` : `${ym} ${itemLabel}정산금이 초기화되었습니다.`, "info");
           return;
         }
         try {
@@ -653,7 +858,7 @@
             payoutsJson: JSON.stringify(nextPayouts),
             updatedAt: Date.now()
           });
-          showToast(numericVal > 0 ? `${ym} 정산금 ${numericVal.toLocaleString()}원 클라우드 저장 완료!` : `${ym} 정산금이 초기화되었습니다.`, "success");
+          showToast(numericVal > 0 ? `${ym} ${itemLabel}정산금 ${numericVal.toLocaleString()}원 클라우드 저장 완료!` : `${ym} ${itemLabel}정산금이 초기화되었습니다.`, "success");
         } catch (err) {
           showToast("클라우드 저장 실패로 로컬에만 반영되었습니다.", "error");
         }
@@ -992,7 +1197,7 @@
 
         const totalSacks = totalKrSacks + totalUsSacks;
         const totalMismatch = Boolean(expectedTotal && expectedTotal !== totalSacks);
-        const docId = `doc_${Date.now()}`;
+        const docId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const newDoc = {
           id: docId,
           fileName,
@@ -1201,6 +1406,11 @@
 
       const deleteHistoryDoc = async (docId) => {
         if (currentDocId === docId) setCurrentDocId('');
+        // 삭제된 내역의 체크 순서도 state와 localStorage에서 함께 정리 (찌꺼기 방지)
+        const nextOrder = { ...checkedOrder };
+        delete nextOrder[docId];
+        setCheckedOrder(nextOrder);
+        try { localStorage.setItem(CHECKED_ORDER_KEY, JSON.stringify(nextOrder)); } catch (e) {}
         setHistory(prev => {
           const next = prev.filter(h => h.id !== docId);
           if (selectedDeliveryDocId === docId) setSelectedDeliveryDocId(next.length > 0 ? next[0].id : '');
@@ -1261,6 +1471,8 @@
 
       const exportToExcel = (docToExport, overrideItemType = null) => {
         if (!docToExport || !docToExport.data) return;
+        if (typeof XLSX === 'undefined') { showToast('엑셀 라이브러리(XLSX)가 아직 로드되지 않았습니다. 잠시 후 다시 눌러주세요.', 'error'); return; }
+        try {
         const recoveredData = [];
         docToExport.data.forEach((item, idx) => {
           const origNo = item.no !== undefined ? item.no : (idx + 1);
@@ -1403,6 +1615,10 @@
         const outputFileName = `${itemLabel})떡집 ${itemLabel}배달_${yymmdd}.xlsx`;
         XLSX.writeFile(wb, outputFileName);
         showToast(`'${outputFileName}' 다운로드 완료 (SUM 수식 적용)`, "success");
+        } catch (err) {
+          console.error('엑셀 내보내기 실패:', err);
+          showToast('엑셀 만들기에 실패했습니다. 다시 시도해주세요.', 'error');
+        }
       };
 
       const notifyMasterSaveResult = (result, successMsg) => {
@@ -1554,6 +1770,7 @@
       // 월별통계 (하차 완료된 실제 수량 기준)
       const filteredStats = useMemo(() => {
         let totalSacks = 0, completedSacks = 0, completedCount = 0, totalCount = 0;
+        let riceSacks = 0, beanSacks = 0, completedRiceSacks = 0, completedBeanSacks = 0, filteredDocCount = 0;
         const byRegion = { '제주시': 0, '신제주': 0, '서쪽': 0, '동쪽': 0, '서귀포': 0, '미분류': 0 };
         const completedByRegion = { '제주시': 0, '신제주': 0, '서쪽': 0, '동쪽': 0, '서귀포': 0, '미분류': 0 };
         const completedByCompany = {};
@@ -1567,13 +1784,23 @@
         });
 
         targetDocs.forEach(doc => {
+          const itemType = doc.itemType || (doc.fileName && doc.fileName.includes('팥') ? '팥' : '쌀');
+          const isBeanDoc = itemType === '팥';
+          if (statsItemFilter === 'ALL' || itemType === statsItemFilter) filteredDocCount += 1;
           (doc.data || []).forEach(row => {
             const s = (Number(row.sacks) || 0) + (Number(row.usSacks) || 0);
             const r = resolveRowWithMaster(row, masterData);
+            // 품목별 분리 합계 (필터와 무관하게 해당 기간 전체 기준)
+            if (isBeanDoc) beanSacks += s; else riceSacks += s;
+            const myDoneS = getEffectiveCompletedSacks(row);
+            if (row.completed && myDoneS > 0) {
+              if (isBeanDoc) completedBeanSacks += myDoneS; else completedRiceSacks += myDoneS;
+            }
+            // 품목 필터 적용 (이 아래 합계·권역·업체 내역은 선택한 품목 기준)
+            if (statsItemFilter !== 'ALL' && itemType !== statsItemFilter) return;
             totalSacks += s;
             totalCount += 1;
             byRegion[r.region] = (byRegion[r.region] || 0) + s;
-            const myDoneS = getEffectiveCompletedSacks(row);
             if (row.completed && myDoneS > 0) {
               completedSacks += myDoneS;
               completedCount += 1;
@@ -1584,8 +1811,8 @@
         });
 
         const myCompletedCompanies = Object.entries(completedByCompany).sort((a, b) => b[1] - a[1]);
-        return { totalSacks, completedSacks, completedCount, totalCount, byRegion, completedByRegion, myCompletedCompanies, docCount: targetDocs.length };
-      }, [history, selectedYear, selectedMonth, masterData]);
+        return { totalSacks, completedSacks, completedCount, totalCount, byRegion, completedByRegion, myCompletedCompanies, docCount: filteredDocCount, riceSacks, beanSacks, completedRiceSacks, completedBeanSacks };
+      }, [history, selectedYear, selectedMonth, masterData, statsItemFilter]);
 
       const availableYears = useMemo(() => {
         const years = new Set([new Date().getFullYear().toString()]);
@@ -1632,12 +1859,12 @@
           });
         });
 
-        Object.keys(monthlyPayouts).forEach(ym => ensureMonth(ym));
+        Object.keys(monthlyPayouts).forEach(k => ensureMonth(k.split(':')[0]));
         ensureMonth(calcMonth);
 
         const rows = Object.values(monthMap)
           .map(m => {
-            const payout = Number(monthlyPayouts[m.ym]) || 0;
+            const payout = getPayoutFor(m.ym, calcMonthlyItemFilter);
             const targetSacks = calcMonthlyItemFilter === '쌀' ? m.riceDone : (calcMonthlyItemFilter === '팥' ? m.beanDone : m.totalDone);
             const unitPrice = (payout > 0 && targetSacks > 0) ? (payout / targetSacks) : 0;
             return { ...m, payout, targetSacks, unitPrice };
@@ -1916,13 +2143,18 @@
               const hasUnclassified = allRows.some(r => r.resolvedRegion === '미분류');
               const regionTabs = hasUnclassified ? ['전체', '제주시', '신제주', '서쪽', '동쪽', '서귀포', '미분류'] : ['전체', '제주시', '신제주', '서쪽', '동쪽', '서귀포'];
               const activeRegionFilter = regionTabs.includes(deliveryRegionFilter) ? deliveryRegionFilter : '전체';
-              const filteredRows = activeRegionFilter === '전체' ? allRows : allRows.filter(r => r.resolvedRegion === activeRegionFilter);
+              const regionFilteredRows = activeRegionFilter === '전체' ? allRows : allRows.filter(r => r.resolvedRegion === activeRegionFilter);
+              const fixedRegionRows = regionFilteredRows.filter(r => r.isFixed);
+              const filteredRows = deliveryOnlyFixed ? fixedRegionRows : regionFilteredRows;
 
               const selectedFilteredRows = filteredRows.filter(r => r.selectedFlag);
               const completedFilteredRows = selectedFilteredRows.filter(r => r.completedFlag);
 
               const selectedTotalSacks = selectedFilteredRows.reduce((acc, cur) => acc + cur.mySacksVal, 0);
               const completedTotalSacks = completedFilteredRows.reduce((acc, cur) => acc + cur.doneSacksVal, 0);
+              const fixedSelectedRows = selectedFilteredRows.filter(r => r.isFixed);
+              const fixedSelectedCount = fixedSelectedRows.length;
+              const fixedSelectedSacks = fixedSelectedRows.reduce((acc, cur) => acc + cur.mySacksVal, 0);
               const selectedPlaces = selectedFilteredRows.length;
               const completedPlaces = completedFilteredRows.length;
 
@@ -1949,6 +2181,11 @@
                       {regionTabs.map(reg => (
                         <button key={reg} onClick={() => setDeliveryRegionFilter(reg)} className={`px-3 py-1.5 rounded-xl text-xs font-extrabold shrink-0 transition ${activeRegionFilter === reg ? (reg === '미분류' ? 'bg-rose-700 text-white shadow-sm' : 'bg-stone-800 text-white shadow-sm') : (reg === '미분류' ? 'bg-rose-100 text-rose-800' : 'bg-[#f4eee4] text-stone-600')}`}>{reg}</button>
                       ))}
+                    </div>
+
+                    <div className="flex gap-1.5">
+                      <button onClick={() => setDeliveryOnlyFixed(false)} className={`flex-1 py-2 rounded-xl text-xs font-extrabold transition ${!deliveryOnlyFixed ? 'bg-stone-800 text-white shadow-sm' : 'bg-[#f4eee4] text-stone-600'}`}>전체 보기 ({regionFilteredRows.length}곳)</button>
+                      <button onClick={() => setDeliveryOnlyFixed(true)} className={`flex-1 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center transition ${deliveryOnlyFixed ? 'bg-amber-600 text-white shadow-sm' : 'bg-[#fef9ec] text-amber-800 border border-[#f2deb0]'}`}><Icon name="star" size={13} filled={true} className="mr-1" />★ 고정만 보기 ({fixedRegionRows.length}곳)</button>
                     </div>
 
                     {activeDoc && (
@@ -1981,7 +2218,7 @@
                     <div className="bg-stone-800 text-[#fdfbf7] p-4 rounded-[24px] shadow-md space-y-2.5">
                       <div className="grid grid-cols-2 gap-3">
                         <div>
-                          <p className="text-stone-400 text-[11px] font-bold mb-0.5">선택한 내 하차지 ({activeRegionFilter})</p>
+                          <p className="text-stone-400 text-[11px] font-bold mb-0.5">선택한 내 하차지 ({activeRegionFilter}{deliveryOnlyFixed ? ' · ★고정' : ''})</p>
                           <div className="flex items-baseline space-x-1">
                             <span className="text-2xl font-black text-amber-400">{selectedTotalSacks}</span>
                             <span className="text-xs font-bold text-stone-200">포</span>
@@ -1997,6 +2234,10 @@
                           </div>
                         </div>
                       </div>
+                      <div className="flex justify-between text-[11px] font-bold pt-2 border-t border-stone-700">
+                        <span className="text-amber-300 flex items-center"><Icon name="star" size={12} filled={true} className="mr-1" />★ 고정 중 선택</span>
+                        <span className="text-stone-200">{fixedSelectedCount}곳 · {fixedSelectedSacks}포</span>
+                      </div>
                       <div className="w-full bg-stone-700 rounded-full h-2 overflow-hidden">
                         <div className="bg-emerald-400 h-2 transition-all duration-300" style={{ width: `${completionRate}%` }}></div>
                       </div>
@@ -2004,12 +2245,15 @@
                   )}
 
                   {activeDoc && (
-                    <div className="grid grid-cols-2 gap-1.5 bg-[#e6dfd5] p-1 rounded-2xl">
-                      <button onClick={() => setDeliveryViewMode('table')} className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center transition ${deliveryViewMode === 'table' ? 'bg-[#fffdfa] text-stone-800 shadow-sm' : 'text-stone-500'}`}>
-                        <Icon name="table" size={14} className="mr-1.5" />1. 하차지 선택 ({filteredRows.length}곳)
+                    <div className="grid grid-cols-3 gap-1.5 bg-[#e6dfd5] p-1 rounded-2xl">
+                      <button onClick={() => setDeliveryViewMode('table')} className={`py-2.5 rounded-xl text-[11px] font-extrabold flex items-center justify-center transition ${deliveryViewMode === 'table' ? 'bg-[#fffdfa] text-stone-800 shadow-sm' : 'text-stone-500'}`}>
+                        <Icon name="table" size={14} className="mr-1" />1. 하차지 선택 ({filteredRows.length}곳)
                       </button>
-                      <button onClick={() => setDeliveryViewMode('checked_list')} className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center transition ${deliveryViewMode === 'checked_list' ? 'bg-[#fffdfa] text-emerald-800 shadow-sm' : 'text-stone-500'}`}>
-                        <Icon name="list-checks" size={14} className="mr-1.5" />2. 체크한 목록 ({selectedPlaces}곳)
+                      <button onClick={() => setDeliveryViewMode('checked_list')} className={`py-2.5 rounded-xl text-[11px] font-extrabold flex items-center justify-center transition ${deliveryViewMode === 'checked_list' ? 'bg-[#fffdfa] text-emerald-800 shadow-sm' : 'text-stone-500'}`}>
+                        <Icon name="list-checks" size={14} className="mr-1" />2. 체크한 목록 ({selectedPlaces}곳)
+                      </button>
+                      <button onClick={() => setDeliveryViewMode('map')} className={`py-2.5 rounded-xl text-[11px] font-extrabold flex items-center justify-center transition ${deliveryViewMode === 'map' ? 'bg-[#fffdfa] text-amber-800 shadow-sm' : 'text-stone-500'}`}>
+                        <Icon name="map-pin" size={14} className="mr-1" />3. 지도 보기
                       </button>
                     </div>
                   )}
@@ -2090,14 +2334,21 @@
                     </div>
                   )}
 
-                  {activeDoc && deliveryViewMode === 'checked_list' && (
-                    <div className="space-y-2.5">
-                      {selectedFilteredRows.length === 0 ? (
-                        <div className="bg-[#fffdfa] rounded-[24px] p-10 text-center border border-[#e6dfd5] text-stone-400 text-xs leading-relaxed">
-                          선택된 하차지가 없습니다.<br/>[1. 하차지 선택] 표에서 내가 갈 곳을 선택하거나<br/>상단의 <b>[★ 고정 방문업체 한 번에 선택]</b>을 눌러주세요.
-                        </div>
-                      ) : (
-                        selectedFilteredRows.map((row, idx) => (
+                  {activeDoc && deliveryViewMode === 'map' && (
+                    <DeliveryMap rows={filteredRows} />
+                  )}
+
+                  {activeDoc && deliveryViewMode === 'checked_list' && (() => {
+                    const orderedIdxs = getOrderedCheckedIdxs(activeDoc.id, selectedFilteredRows);
+                    const orderedRows = orderedIdxs.map(i => selectedFilteredRows.find(r => r.origIdx === i)).filter(Boolean);
+                    const fullOrderedIdxs = getOrderedCheckedIdxs(activeDoc.id, allRows.filter(r => r.selectedFlag));
+                    const todoRows = orderedRows.filter(r => !r.completedFlag);
+                    const doneRows = orderedRows.filter(r => r.completedFlag);
+                    const todoSacks = todoRows.reduce((acc, cur) => acc + cur.mySacksVal, 0);
+                    const doneSacks = doneRows.reduce((acc, cur) => acc + cur.doneSacksVal, 0);
+                    const todoIdxs = todoRows.map(r => r.origIdx);
+                    const doneIdxs = doneRows.map(r => r.origIdx);
+                    const renderCheckedCard = (row, seq, sectionIdxs, fullOrderedIdxs, sectionIsTodo) => (
                           <div
                             key={row.origIdx}
                             className={`p-4 rounded-2xl shadow-sm border space-y-2.5 transition ${
@@ -2109,7 +2360,7 @@
                             <div className="flex justify-between items-start gap-2">
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center space-x-1.5 mb-1 flex-wrap gap-y-1">
-                                  <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${row.completedFlag ? 'bg-emerald-700 text-white' : 'bg-stone-800 text-amber-300'}`}>#{idx + 1}</span>
+                                  <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${row.completedFlag ? 'bg-emerald-700 text-white' : 'bg-stone-800 text-amber-300'}`}>#{seq}</span>
                                   {row.isFixed && <Icon name="star" size={13} filled={true} className="text-amber-500" />}
                                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#f4eee4] text-stone-600">{row.resolvedRegion}</span>
                                   {row.isSplit && <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800">절반</span>}
@@ -2129,6 +2380,10 @@
                                     <button type="button" onClick={() => adjustMySacks(activeDoc, row.origIdx, 1)} className="w-5 h-5 rounded bg-[#e8dfd1] text-stone-700 font-black text-xs flex items-center justify-center">+</button>
                                   </div>
                                 )}
+                                <div className="flex gap-1 pt-1">
+                                  <button type="button" title="위로 이동" disabled={sectionIdxs.indexOf(row.origIdx) === 0} onClick={() => moveCheckedRowInSection(activeDoc.id, fullOrderedIdxs, sectionIdxs, row.origIdx, -1)} className="w-7 h-6 rounded-lg bg-[#f4eee4] text-stone-700 text-xs font-black flex items-center justify-center disabled:opacity-30 active:scale-95">↑</button>
+                                  <button type="button" title="아래로 이동" disabled={sectionIdxs.indexOf(row.origIdx) === sectionIdxs.length - 1} onClick={() => moveCheckedRowInSection(activeDoc.id, fullOrderedIdxs, sectionIdxs, row.origIdx, 1)} className="w-7 h-6 rounded-lg bg-[#f4eee4] text-stone-700 text-xs font-black flex items-center justify-center disabled:opacity-30 active:scale-95">↓</button>
+                                </div>
                               </div>
                             </div>
 
@@ -2145,17 +2400,54 @@
                               {row.completedFlag ? '하차 완료됨 (터치 시 취소)' : '하차 완료 체크하기'}
                             </button>
 
-                            <div className="flex items-center gap-1.5 pt-1 border-t border-[#e8e1d7]">
-                              {row.address && <button type="button" onClick={async () => { const ok = await copyTextSafe(row.address); if (ok) showToast(`'${row.name}' 주소 복사 완료`, "success"); }} className="flex-1 bg-[#f4eee4] text-stone-700 py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center active:scale-95 transition"><Icon name="copy" size={12} className="mr-1" />주소복사</button>}
-                              {row.phone && <a href={`tel:${row.phone.replace(/[^0-9]/g, '')}`} className="flex-1 bg-[#e3ece6] text-[#2c5e43] py-1.5 px-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center active:scale-95 transition"><Icon name="phone" size={12} className="mr-1" />전화걸기</a>}
-                              {row.totalRowSacks >= 2 && <button onClick={() => toggleHalfDelivery(activeDoc, row.origIdx)} className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold ${row.isSplit ? 'bg-amber-600 text-white' : 'bg-[#f4eee4] text-stone-700'}`}>{row.isSplit ? '전체' : '절반'}</button>}
-                              <button onClick={() => toggleDeliverySelect(activeDoc, row.origIdx)} className="bg-[#fdf3f2] text-[#9e3b33] px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border border-[#f5d5d2]">제외</button>
+                            <div className="pt-1 border-t border-[#e8e1d7] space-y-1.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {row.address && <button type="button" onClick={async () => { const ok = await copyTextSafe(row.address); if (ok) showToast(`'${row.name}' 주소 복사 완료`, "success"); }} className="flex-1 bg-[#f4eee4] text-stone-700 py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center active:scale-95 transition"><Icon name="copy" size={12} className="mr-1" />주소복사</button>}
+                                {row.phone && <a href={`tel:${row.phone.replace(/[^0-9]/g, '')}`} className="flex-1 bg-[#e3ece6] text-[#2c5e43] py-1.5 px-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center active:scale-95 transition"><Icon name="phone" size={12} className="mr-1" />전화걸기</a>}
+                                {row.address && <button type="button" title="카카오내비로 이 곳 안내" onClick={() => openKakaoNavi([{ name: row.name, address: row.address }])} className="bg-[#fee500] text-stone-900 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold">내비</button>}
+                              </div>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {row.totalRowSacks >= 2 && <button onClick={() => toggleHalfDelivery(activeDoc, row.origIdx)} className={`flex-1 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold ${row.isSplit ? 'bg-amber-600 text-white' : 'bg-[#f4eee4] text-stone-700'}`}>{row.isSplit ? '전체' : '절반'}</button>}
+                                <button onClick={() => toggleDeliverySelect(activeDoc, row.origIdx)} className="flex-1 bg-[#fdf3f2] text-[#9e3b33] px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border border-[#f5d5d2]">제외</button>
+                              </div>
                             </div>
                           </div>
-                        ))
-                      )}
-                    </div>
-                  )}
+                    );
+                    return (
+                      <div className="space-y-2.5">
+                        {selectedFilteredRows.length === 0 ? (
+                          <div className="bg-[#fffdfa] rounded-[24px] p-10 text-center border border-[#e6dfd5] text-stone-400 text-xs leading-relaxed">
+                            선택된 하차지가 없습니다.<br/>[1. 하차지 선택] 표에서 내가 갈 곳을 선택하거나<br/>상단의 <b>[★ 고정 방문업체 한 번에 선택]</b>을 눌러주세요.
+                          </div>
+                        ) : (
+                          <React.Fragment>
+                            <button type="button" onClick={() => openKakaoNavi(todoRows.length > 0 ? todoRows : orderedRows)} className="w-full bg-[#fee500] text-stone-900 py-3 rounded-2xl text-xs font-extrabold flex items-center justify-center shadow-sm active:scale-[0.98] transition">
+                              <Icon name="map-pin" size={15} className="mr-1.5" />
+                              {todoRows.length > 0 ? `카카오내비로 안내 · 남은 ${todoRows.length}곳 (${todoSacks}포)` : `카카오내비로 안내 (${orderedRows.length}곳)`}
+                            </button>
+                            <div className="bg-[#fffdfa] rounded-2xl border border-[#e6dfd5] px-4 py-2.5 flex justify-between items-center">
+                              <span className="text-xs font-extrabold text-stone-800">돌려야 할 곳</span>
+                              <span className="text-[11px] font-extrabold text-amber-700">{todoRows.length}곳 · {todoSacks}포</span>
+                            </div>
+                            {todoRows.length === 0 ? (
+                              <p className="text-[11px] text-stone-400 text-center py-1">돌릴 곳이 없습니다. 모두 하차 완료했습니다.</p>
+                            ) : (
+                              todoRows.map((row, i) => renderCheckedCard(row, i + 1, todoIdxs, fullOrderedIdxs, true))
+                            )}
+                            <div className="bg-[#eef5f0] rounded-2xl border border-[#cde0d3] px-4 py-2.5 flex justify-between items-center">
+                              <span className="text-xs font-extrabold text-[#2c5e43]">돌린 곳 (하차완료)</span>
+                              <span className="text-[11px] font-extrabold text-emerald-700">{doneRows.length}곳 · {doneSacks}포</span>
+                            </div>
+                            {doneRows.length === 0 ? (
+                              <p className="text-[11px] text-stone-400 text-center py-1">아직 하차 완료한 곳이 없습니다.</p>
+                            ) : (
+                              doneRows.map((row, i) => renderCheckedCard(row, i + 1, doneIdxs, fullOrderedIdxs, false))
+                            )}
+                          </React.Fragment>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })()}
@@ -2203,19 +2495,49 @@
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="bg-stone-800 text-[#fdfbf7] p-5 rounded-[24px] shadow-md">
-                    <p className="text-stone-400 text-[11px] font-bold mb-1">전체 물량 ({filteredStats.docCount}건)</p>
+                    <p className="text-stone-400 text-[11px] font-bold mb-1">{statsItemFilter === 'ALL' ? '전체 물량' : statsItemFilter + ' 물량'} ({filteredStats.docCount}건)</p>
                     <h3 className="text-2xl font-black">{filteredStats.totalSacks.toLocaleString()}<span className="text-xs font-normal ml-1">포</span></h3>
                     <p className="text-[11px] text-stone-400 mt-1">총 {filteredStats.totalCount}곳 배정</p>
                   </div>
                   <div className="bg-amber-700 text-[#fdfbf7] p-5 rounded-[24px] shadow-md">
-                    <p className="text-amber-200 text-[11px] font-bold mb-1">내가 돌린 갯수 (하차완료)</p>
+                    <p className="text-amber-200 text-[11px] font-bold mb-1">내가 돌린 갯수 (하차완료{statsItemFilter === 'ALL' ? '' : ' · ' + statsItemFilter})</p>
                     <h3 className="text-2xl font-black">{filteredStats.completedSacks.toLocaleString()}<span className="text-xs font-normal ml-1">포</span></h3>
                     <p className="text-[11px] text-amber-200 mt-1">완료 {filteredStats.completedCount}곳 ({filteredStats.totalSacks > 0 ? Math.round((filteredStats.completedSacks / filteredStats.totalSacks) * 100) : 0}%)</p>
                   </div>
                 </div>
 
+                {/* 품목별(쌀/팥) 분리 통계 */}
+                <div className="bg-[#fffdfa] p-4 rounded-[24px] shadow-sm border border-[#e6dfd5] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-extrabold text-stone-800 text-xs">품목별 통계</h4>
+                    <div className="flex bg-[#f4eee4] p-1 rounded-xl">
+                      {[{ id: 'ALL', label: '전체' }, { id: '쌀', label: '쌀' }, { id: '팥', label: '팥' }].map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setStatsItemFilter(opt.id)}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition ${statsItemFilter === opt.id ? 'bg-stone-800 text-white shadow-sm' : 'text-stone-500'}`}
+                        >{opt.label}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="bg-[#f7f4ef] border border-[#e8e2d9] p-3 rounded-2xl">
+                      <div className="text-[11px] text-stone-500 font-bold">🌾 쌀 — 하차완료 / 전체</div>
+                      <div className="text-base font-black text-stone-800 mt-1">{filteredStats.completedRiceSacks.toLocaleString()}포 <span className="text-xs text-stone-400 font-bold">/ {filteredStats.riceSacks.toLocaleString()}포</span></div>
+                    </div>
+                    <div className="bg-[#f7f4ef] border border-[#e8e2d9] p-3 rounded-2xl">
+                      <div className="text-[11px] text-stone-500 font-bold">🫘 팥 — 하차완료 / 전체</div>
+                      <div className="text-base font-black text-stone-800 mt-1">{filteredStats.completedBeanSacks.toLocaleString()}포 <span className="text-xs text-stone-400 font-bold">/ {filteredStats.beanSacks.toLocaleString()}포</span></div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-stone-400 leading-relaxed">
+                    {statsItemFilter === 'ALL' ? '아래 요약·권역별 통계·완료 업체 내역은 쌀+팥 전체 기준입니다.' : '아래 요약·권역별 통계·완료 업체 내역은 ' + statsItemFilter + ' 기준입니다.'}
+                  </p>
+                </div>
+
                 <div className="bg-[#fffdfa] p-5 rounded-[28px] shadow-sm border border-[#e6dfd5]">
-                  <h4 className="font-extrabold text-stone-800 text-xs mb-4 flex items-center"><Icon name="map-pin" size={15} className="mr-1.5 text-stone-500" /> 권역별 통계 (하차 완료 / 전체)</h4>
+                  <h4 className="font-extrabold text-stone-800 text-xs mb-4 flex items-center"><Icon name="map-pin" size={15} className="mr-1.5 text-stone-500" /> 권역별 통계 (하차 완료 / 전체{statsItemFilter === 'ALL' ? '' : ' · ' + statsItemFilter})</h4>
                   <div className="space-y-3.5">
                     {ALL_REGIONS.map(r => {
                       const count = filteredStats.byRegion[r] || 0;
@@ -2237,7 +2559,7 @@
                 </div>
 
                 <div className="bg-[#fffdfa] p-5 rounded-[28px] shadow-sm border border-[#e6dfd5]">
-                  <h4 className="font-extrabold text-stone-800 text-xs mb-3 flex items-center"><Icon name="check-circle" size={15} className="mr-1.5 text-amber-700" /> 하차 완료한 업체 내역 ({filteredStats.myCompletedCompanies.length}곳)</h4>
+                  <h4 className="font-extrabold text-stone-800 text-xs mb-3 flex items-center"><Icon name="check-circle" size={15} className="mr-1.5 text-amber-700" /> 하차 완료한 업체 내역{statsItemFilter === 'ALL' ? '' : ' (' + statsItemFilter + ')'} ({filteredStats.myCompletedCompanies.length}곳)</h4>
                   {filteredStats.myCompletedCompanies.length === 0 ? (
                     <p className="text-xs text-stone-400 py-4 text-center">하차 완료 체크된 내역이 없습니다.</p>
                   ) : (
@@ -2465,7 +2787,7 @@
                         </div>
 
                         <div className="space-y-1.5 pt-1">
-                          <label className="block text-xs font-extrabold text-stone-700">사장님께 받은 돈 (원)</label>
+                          <label className="block text-xs font-extrabold text-stone-700">사장님께 받은 돈 (원) {calcMonthlyItemFilter === 'ALL' ? '· 전체' : `· ${calcMonthlyItemFilter} 기준`}</label>
                           <div className="flex gap-2">
                             <input
                               type="text"
@@ -2477,7 +2799,7 @@
                             />
                             <button
                               type="button"
-                              onClick={() => saveMonthlyPayout(calcMonth, calcMonthlyAmountInput)}
+                              onClick={() => saveMonthlyPayout(calcMonth, calcMonthlyAmountInput, calcMonthlyItemFilter)}
                               className="shrink-0 bg-stone-800 hover:bg-stone-900 text-white px-4 py-2.5 rounded-xl text-xs font-extrabold active:scale-95 transition shadow-sm"
                             >저장</button>
                           </div>
