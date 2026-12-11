@@ -576,7 +576,16 @@
         } catch (e) { resolve(null); }
       });
 
-      // 카카오내비 SDK 동적 로더: 정적 <script>가 폰에서 늦게 뜨거나 막혔을 때 재시도
+      const ensureKakaoInit = () => {
+        try {
+          if (window.Kakao && !window.Kakao.isInitialized() && KAKAO_JS_KEY !== 'YOUR_KAKAO_JS_KEY') window.Kakao.init(KAKAO_JS_KEY);
+        } catch (e) {}
+        return !!(window.Kakao && window.Kakao.isInitialized());
+      };
+
+      // 카카오내비 SDK 로더: 올바른 순서는 "스크립트 로드 → Kakao.init → Navi 확인"이다.
+      // 주의: Kakao.Navi는 init()을 호출한 뒤에야 생기므로, init 전에 Navi 존재를 검사하면 안 된다
+      // (v3까지의 버그: init 전 Navi 검사 → 영원히 실패 → init에 도달 못 하는 교착 상태).
       // 1차 URL 실패 시 대체 URL(developers.kakao.com, 301 리다이렉트 — 브라우저가 따라감)로 재시도
       const KAKAO_NAVI_SDK_URLS = [
         'https://t1.kakaocdn.net/kakao_js_sdk/2.7.2/kakao.min.js',
@@ -586,16 +595,25 @@
         if (window.Kakao && window.Kakao.Navi) { setKakaoNaviStatus('ready'); return Promise.resolve(true); }
         if (kakaoNaviLoadRef.current) return kakaoNaviLoadRef.current;
         setKakaoNaviStatus('loading');
-        const tryLoad = (idx) => new Promise((resolve) => {
-          if (idx >= KAKAO_NAVI_SDK_URLS.length) return resolve(false);
-          const s = document.createElement('script');
-          s.src = KAKAO_NAVI_SDK_URLS[idx];
-          s.async = true;
-          s.onload = () => { if (window.Kakao && window.Kakao.Navi) return resolve(true); resolve(tryLoad(idx + 1)); };
-          s.onerror = () => resolve(tryLoad(idx + 1));
-          document.head.appendChild(s);
-        });
-        kakaoNaviLoadRef.current = tryLoad(0).then((ok) => {
+        // 1단계: 스크립트 로드 — 판정은 window.Kakao 존재 여부만으로 한다 (Navi는 아직 없다)
+        const ensureScript = () => {
+          if (window.Kakao) return Promise.resolve(true);
+          const tryLoad = (idx) => new Promise((resolve) => {
+            if (idx >= KAKAO_NAVI_SDK_URLS.length) return resolve(false);
+            const s = document.createElement('script');
+            s.src = KAKAO_NAVI_SDK_URLS[idx];
+            s.async = true;
+            s.onload = () => resolve(window.Kakao ? true : tryLoad(idx + 1));
+            s.onerror = () => resolve(tryLoad(idx + 1));
+            document.head.appendChild(s);
+          });
+          return tryLoad(0);
+        };
+        kakaoNaviLoadRef.current = ensureScript().then((scriptOk) => {
+          if (!scriptOk) { setKakaoNaviStatus('failed'); kakaoNaviLoadRef.current = null; return false; }
+          // 2단계: init — 이 호출 뒤에야 Kakao.Navi가 생긴다
+          const inited = ensureKakaoInit();
+          const ok = inited && !!(window.Kakao && window.Kakao.Navi);
           setKakaoNaviStatus(ok ? 'ready' : 'failed');
           if (!ok) kakaoNaviLoadRef.current = null; // 실패 시 다음 시도에서 다시 불러올 수 있게
           return ok;
@@ -603,26 +621,23 @@
         return kakaoNaviLoadRef.current;
       };
 
-      const ensureKakaoInit = () => {
-        try {
-          if (window.Kakao && !window.Kakao.isInitialized() && KAKAO_JS_KEY !== 'YOUR_KAKAO_JS_KEY') window.Kakao.init(KAKAO_JS_KEY);
-        } catch (e) {}
-        return !!(window.Kakao && window.Kakao.isInitialized());
-      };
-
       // 체크한 하차지를 카카오내비로 안내 (마지막 곳 = 최종 목적지, 앞의 곳들은 경유지 최대 3곳)
+      // 순서가 생명이다: 스크립트 로드 → Kakao.init → Navi 확인 → Navi.start
+      // (Navi는 init 뒤에야 생기므로, init 전에 Navi 존재를 검사하면 안 된다)
       const openKakaoNavi = async (places) => {
         if (!places || places.length === 0) { showToast('안내할 하차지가 없습니다.', 'error'); return; }
-        if (!window.Kakao || !window.Kakao.Navi) {
-          // 정적 <script>가 폰에서 늦게 뜨거나 막혔을 수 있어 동적 로더로 재시도 (최대 약 8초 대기)
-          showToast('내비 SDK를 불러오는 중입니다…', 'info');
-          const loaded = await Promise.race([
-            loadKakaoNaviSdk(),
-            new Promise((resolve) => setTimeout(() => resolve(false), 8000)),
-          ]);
-          if (!loaded || !window.Kakao || !window.Kakao.Navi) { showToast('카카오내비 SDK를 불러오지 못했습니다. 네트워크 연결을 확인하고 다시 눌러주세요.', 'error'); return; }
+        showToast('내비 SDK를 불러오는 중입니다…', 'info');
+        const ready = await Promise.race([
+          loadKakaoNaviSdk(),
+          new Promise((resolve) => setTimeout(() => resolve(false), 8000)),
+        ]);
+        if (!ready) {
+          if (!window.Kakao) showToast('카카오내비 SDK를 불러오지 못했습니다. 네트워크 연결을 확인하고 다시 눌러주세요.', 'error');
+          else showToast('카카오내비 초기화에 실패했습니다. 잠시 후 다시 눌러주세요.', 'error');
+          return;
         }
         if (!ensureKakaoInit()) { showToast('카카오 SDK 초기화에 실패했습니다.', 'error'); return; }
+        if (!window.Kakao || !window.Kakao.Navi || typeof window.Kakao.Navi.start !== 'function') { showToast('카카오내비 초기화에 실패했습니다. 잠시 후 다시 눌러주세요.', 'error'); return; }
         showToast('내비 경로를 준비하고 있습니다…', 'info');
         const withCoord = [];
         for (const p of places) {
