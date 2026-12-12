@@ -137,7 +137,7 @@
     /* ===== 가독성 개선 오버라이드 (2026-12-12 미리보기) =====
        Tailwind 유틸리티 클래스는 그대로 두고, #root 스코프의 높은 특이도로
        글자 하한·터치 높이·대비만 끌어올린다. 색상 정체성/구조/로직은 원본 유지.
-       기준: 핵심 본문 14(text-sm) / 본문·버튼 13 / 보조 12 / 라벨 하한 11,
+       기준(2026-12-12 실기 피드백으로 전체 2pt 축소): 핵심 본문 12(text-sm) / 본문·버튼 11 / 보조 10 / 라벨 하한 9,
        주요 버튼 44px 이상, 보조 버튼 38px, 흐린 글씨 대비 4.5:1 이상. */
     :root{
       --rrb-paper:#f5f2eb; --rrb-card:#fffdfa; --rrb-ink:#292524;
@@ -149,10 +149,18 @@
     body{ font-variant-numeric: tabular-nums; }
     /* 아래 하한 규칙들은 Tailwind Play CDN이 런타임에 주입하는 유틸리티 스타일보다
        확실히 우선하도록 !important를 쓴다. 유틸리티 클래스 자체는 지우지 않는다. */
-    /* 글자 하한 */
-    #root .text-\[9px\], #root .text-\[9\.5px\], #root .text-\[10px\]{ font-size:11px !important; }
-    #root .text-\[11px\]{ font-size:12px !important; }
-    #root .text-xs{ font-size:13px !important; }
+    /* 글자 하한 (실기 피드백: 전체 2pt 축소, 터치 높이는 유지) */
+    #root .text-\[9px\], #root .text-\[9\.5px\], #root .text-\[10px\]{ font-size:9px !important; }
+    #root .text-\[11px\]{ font-size:10px !important; }
+    #root .text-xs{ font-size:11px !important; }
+    /* 큰 표시 글씨도 2pt 축소: 업체명·주소(text-sm) 14->12, 포대 숫자(text-base/lg) 16/18->14/16,
+       요약 숫자(text-2xl/3xl) 24/30->22/28, 로고(text-xl) 20->18 */
+    #root .text-sm{ font-size:12px !important; }
+    #root .text-base{ font-size:14px !important; }
+    #root .text-lg{ font-size:16px !important; }
+    #root .text-xl{ font-size:18px !important; }
+    #root .text-2xl{ font-size:22px !important; }
+    #root .text-3xl{ font-size:28px !important; }
     /* 흐린 글씨 대비 상향 (어두운 카드 안에서는 원본 밝기 유지) */
     #root .text-stone-400{ color:var(--rrb-faint) !important; }
     #root .text-stone-500{ color:var(--rrb-muted) !important; }
