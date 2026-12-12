@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Rice Red Bean - 제주 떡집 물류 권역 분류</title>
 
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -134,6 +134,167 @@
     ::-webkit-scrollbar-thumb { background: #d6cec2; border-radius: 2px; }
     .safe-pb { padding-bottom: calc(5.5rem + env(safe-area-inset-bottom)); }
     .safe-nav { padding-bottom: calc(0.5rem + env(safe-area-inset-bottom)); }
+    /* ===== 가독성 개선 오버라이드 (2026-12-12 미리보기) =====
+       Tailwind 유틸리티 클래스는 그대로 두고, #root 스코프의 높은 특이도로
+       글자 하한·터치 높이·대비만 끌어올린다. 색상 정체성/구조/로직은 원본 유지.
+       기준: 핵심 본문 14(text-sm) / 본문·버튼 13 / 보조 12 / 라벨 하한 11,
+       주요 버튼 44px 이상, 보조 버튼 38px, 흐린 글씨 대비 4.5:1 이상. */
+    :root{
+      --rrb-paper:#f5f2eb; --rrb-card:#fffdfa; --rrb-ink:#292524;
+      --rrb-muted:#6f665b;  /* stone-500 대체: 종이 배경 대비 5.0:1 */
+      --rrb-faint:#756a5e;  /* stone-400 대체: 종이 배경 대비 4.7:1 */
+      --rrb-amber:#b45309;  /* amber-700: 흰 글자 대비 5.0:1 */
+      --rrb-line:#e6dfd5;
+    }
+    body{ font-variant-numeric: tabular-nums; }
+    /* 아래 하한 규칙들은 Tailwind Play CDN이 런타임에 주입하는 유틸리티 스타일보다
+       확실히 우선하도록 !important를 쓴다. 유틸리티 클래스 자체는 지우지 않는다. */
+    /* 글자 하한 */
+    #root .text-\[9px\], #root .text-\[9\.5px\], #root .text-\[10px\]{ font-size:11px !important; }
+    #root .text-\[11px\]{ font-size:12px !important; }
+    #root .text-xs{ font-size:13px !important; }
+    /* 흐린 글씨 대비 상향 (어두운 카드 안에서는 원본 밝기 유지) */
+    #root .text-stone-400{ color:var(--rrb-faint) !important; }
+    #root .text-stone-500{ color:var(--rrb-muted) !important; }
+    #root .bg-stone-800 .text-stone-400,
+    #root .bg-stone-800 .text-stone-500{ color:#a8a29e !important; }
+    /* 흰 글자 배경 amber-600(대비 3.2:1) -> amber-700(5.0:1) */
+    #root .bg-amber-600{ background-color:var(--rrb-amber) !important; }
+    #root .accent-amber-600{ accent-color:var(--rrb-amber) !important; }
+    /* 터치 높이: 보조 버튼 38px 하한, 주요 버튼(min-h-[44px] 지정분) 44px */
+    #root button{ min-height:38px !important; transition-property:transform, filter, background-color, color, opacity; transition-duration:.15s; }
+    #root button.min-h-\[44px\]{ min-height:44px !important; }
+    /* 작은 아이콘 버튼(별표/스텝퍼/순서이동/닫기)은 레이아웃을 키우지 않고 히트슬롭으로 터치 영역만 확장 */
+    #root button.w-5, #root button.w-7, #root button.p-0\.5, #root button.p-1{ min-height:0 !important; position:relative; }
+    #root button.w-5::after, #root button.w-7::after,
+    #root button.p-0\.5::after, #root button.p-1::after{ content:""; position:absolute; inset:-8px; }
+    /* 하단 탭은 주요 내비게이션: 48px */
+    #root nav button{ min-height:48px !important; }
+    /* 입력 요소 높이/체크박스 크기 */
+    #root input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+    #root select{ min-height:40px !important; }
+    #root input.w-6{ width:28px !important; height:28px !important; }
+    #root input.w-4{ width:20px !important; height:20px !important; }
+    #root label:has(> input[type="checkbox"]){ min-height:38px !important; }
+    #root ::placeholder{ color:var(--rrb-faint) !important; opacity:1; }
+    /* 포커스 표시 / 눌림 피드백 */
+    #root :focus-visible{ outline:2px solid var(--rrb-amber) !important; outline-offset:2px; }
+    #root button:active, #root a:active{ filter:brightness(0.95); }
+    /* ===== 앱 공통 버튼 애니메이션: 3D 눌림 (2026-12-12) =====
+       주요 버튼 그림자 4px/이동 3px, 보조 버튼·칩 그림자 3px/이동 2px.
+       transform과 box-shadow만 움직여 레이아웃은 흔들리지 않는다.
+       하단 탭바와 투명 아이콘 버튼(별표·스텝퍼·순서이동·닫기)은 제외한다. */
+    :root{ --rrb-press-shadow:#cbbfab; }
+    #root [class~="bg-stone-900"]{ --rrb-press-shadow:#0c0a09; }
+    #root [class~="bg-stone-800"]{ --rrb-press-shadow:#1c1917; }
+    #root [class~="bg-stone-700"]{ --rrb-press-shadow:#292524; }
+    #root [class~="bg-rose-800"]{ --rrb-press-shadow:#881337; }
+    #root [class~="bg-rose-700"]{ --rrb-press-shadow:#9f1239; }
+    #root [class~="bg-rose-600"]{ --rrb-press-shadow:#be123c; }
+    #root [class~="bg-[#9e3b33]"]{ --rrb-press-shadow:#7f2d27; }
+    #root [class~="bg-amber-800"]{ --rrb-press-shadow:#78350f; }
+    #root [class~="bg-amber-700"],
+    #root [class~="bg-amber-600"]{ --rrb-press-shadow:#92400e; }
+    #root [class~="bg-emerald-700"]{ --rrb-press-shadow:#065f46; }
+    #root [class~="bg-emerald-400"]{ --rrb-press-shadow:#10b981; }
+    #root [class~="bg-[#3b6e52]"]{ --rrb-press-shadow:#2f5942; }
+    #root [class~="bg-[#2f5942]"]{ --rrb-press-shadow:#244636; }
+    #root [class~="bg-[#3b7a57]"]{ --rrb-press-shadow:#2f6347; }
+    #root [class~="bg-[#b88b4a]"]{ --rrb-press-shadow:#96703a; }
+    #root [class~="bg-[#fee500]"]{ --rrb-press-shadow:#c9a900; }
+    #root [class~="bg-white/15"],
+    #root [class~="bg-white/25"]{ --rrb-press-shadow:rgba(0,0,0,.38); }
+    #root [class~="bg-white"],
+    #root [class~="bg-white/90"]{ --rrb-press-shadow:#d6cec2; }
+    #root [class~="bg-[#fffdfa]"],
+    #root [class~="bg-[#fffdfa]/95"],
+    #root [class~="bg-[#f7f4ef]"],
+    #root [class~="bg-[#faf8f5]"]{ --rrb-press-shadow:#ddd2c2; }
+    #root [class~="bg-[#f4eee4]"],
+    #root [class~="bg-[#f4eee4]/60"],
+    #root [class~="bg-[#f5f2eb]"],
+    #root [class~="bg-[#f5f2eb]/95"]{ --rrb-press-shadow:#d8cbb8; }
+    #root [class~="bg-[#fdf3f2]"]{ --rrb-press-shadow:#efc7c2; }
+    #root [class~="bg-rose-100"]{ --rrb-press-shadow:#fda4af; }
+    #root [class~="bg-rose-50"]{ --rrb-press-shadow:#fecdd3; }
+    #root [class~="bg-amber-100"]{ --rrb-press-shadow:#fcd34d; }
+    #root [class~="bg-[#fef9ec]"],
+    #root [class~="bg-[#fef9ec]/90"]{ --rrb-press-shadow:#ecd9a8; }
+    #root [class~="bg-[#fcf1d4]"]{ --rrb-press-shadow:#e8cf94; }
+    #root [class~="bg-[#f4ebd9]"]{ --rrb-press-shadow:#dcc493; }
+    #root [class~="bg-[#e3ece6]"]{ --rrb-press-shadow:#b7d6c3; }
+    #root [class~="bg-[#eef5f0]"],
+    #root [class~="bg-[#eef5f0]/80"]{ --rrb-press-shadow:#bcd8c6; }
+    #root [class~="bg-emerald-100"]{ --rrb-press-shadow:#a7f3d0; }
+    #root [class~="bg-[#e8dfd1]"]{ --rrb-press-shadow:#c9b99f; }
+    #root [class~="bg-[#ede8df]"]{ --rrb-press-shadow:#cfc3b2; }
+    #root [class~="bg-[#e6dfd5]"],
+    #root [class~="bg-stone-200"]{ --rrb-press-shadow:#cbbfab; }
+    #root button.min-h-\[44px\],
+    #root button.py-3\.5,
+    #root label.cursor-pointer.py-3\.5{
+      --rrb-press-depth:4px; --rrb-press-travel:3px;
+    }
+    #root button[class^="bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+    #root button[class*=" bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+    #root label.cursor-pointer[class^="bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+    #root label.cursor-pointer[class*=" bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+    #root a[href^="tel:"]{
+      --rrb-press-depth:3px; --rrb-press-travel:2px;
+    }
+    #root button.min-h-\[44px\],
+    #root button.py-3\.5,
+    #root label.cursor-pointer.py-3\.5,
+    #root button[class^="bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+    #root button[class*=" bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+    #root label.cursor-pointer[class^="bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+    #root label.cursor-pointer[class*=" bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+    #root a[href^="tel:"]{
+      box-shadow:0 var(--rrb-press-depth) 0 var(--rrb-press-shadow) !important;
+      transform:translateY(0) !important;
+      transition:transform 90ms ease-out, box-shadow 90ms ease-out,
+        background-color 90ms ease-out, color 90ms ease-out, opacity 90ms ease-out !important;
+    }
+    #root button.min-h-\[44px\]:not(:disabled):not([aria-disabled="true"]):active,
+    #root button.py-3\.5:not(:disabled):not([aria-disabled="true"]):active,
+    #root label.cursor-pointer.py-3\.5:not(:disabled):not([aria-disabled="true"]):active,
+    #root button[class^="bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2):not(:disabled):not([aria-disabled="true"]):active,
+    #root button[class*=" bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2):not(:disabled):not([aria-disabled="true"]):active,
+    #root label.cursor-pointer[class^="bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2):not(:disabled):not([aria-disabled="true"]):active,
+    #root label.cursor-pointer[class*=" bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2):not(:disabled):not([aria-disabled="true"]):active,
+    #root a[href^="tel:"]:not(:disabled):not([aria-disabled="true"]):active{
+      box-shadow:0 1px 0 var(--rrb-press-shadow) !important;
+      transform:translateY(var(--rrb-press-travel)) !important;
+      filter:none !important;
+    }
+    /* 모션 줄이기 설정 존중 */
+    @media (prefers-reduced-motion: reduce){
+      #root *, #root *::before, #root *::after{
+        animation-duration:.01ms !important; animation-iteration-count:1 !important;
+        transition-duration:.01ms !important;
+      }
+      #root button.min-h-\[44px\],
+      #root button.py-3\.5,
+      #root label.cursor-pointer.py-3\.5,
+      #root button[class^="bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+      #root button[class*=" bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+      #root label.cursor-pointer[class^="bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+      #root label.cursor-pointer[class*=" bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2),
+      #root a[href^="tel:"]{
+        transition:none !important;
+      }
+      #root button.min-h-\[44px\]:not(:disabled):not([aria-disabled="true"]):active,
+      #root button.py-3\.5:not(:disabled):not([aria-disabled="true"]):active,
+      #root label.cursor-pointer.py-3\.5:not(:disabled):not([aria-disabled="true"]):active,
+      #root button[class^="bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2):not(:disabled):not([aria-disabled="true"]):active,
+      #root button[class*=" bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2):not(:disabled):not([aria-disabled="true"]):active,
+      #root label.cursor-pointer[class^="bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2):not(:disabled):not([aria-disabled="true"]):active,
+      #root label.cursor-pointer[class*=" bg-"]:not(.min-h-\[44px\]):not(.py-3\.5):not(.w-5):not(.w-7):not(.p-0\.5):not(.p-1):not(.p-1\.5):not(.p-2):not(:disabled):not([aria-disabled="true"]):active,
+      #root a[href^="tel:"]:not(:disabled):not([aria-disabled="true"]):active{
+        transform:translateY(0) !important;
+        box-shadow:0 var(--rrb-press-depth) 0 var(--rrb-press-shadow) !important;
+      }
+    }
   </style>
 </head>
 <body class="text-stone-800 antialiased selection:bg-stone-200 selection:text-stone-900">
@@ -2046,8 +2207,8 @@
                 <h3 className="text-sm font-extrabold text-stone-800">{confirmDialog.title}</h3>
                 <p className="text-xs text-stone-600 leading-relaxed whitespace-pre-line">{confirmDialog.message}</p>
                 <div className="flex gap-2">
-                  <button onClick={() => setConfirmDialog(null)} className="flex-1 py-2.5 rounded-xl bg-[#f4eee4] text-stone-700 text-xs font-bold">취소</button>
-                  <button onClick={() => { const fn = confirmDialog.onConfirm; setConfirmDialog(null); if (fn) fn(); }} className={`flex-1 py-2.5 rounded-xl text-white text-xs font-extrabold ${confirmDialog.danger === false ? 'bg-stone-800' : 'bg-rose-700'}`}>{confirmDialog.confirmText || '삭제하기'}</button>
+                  <button onClick={() => setConfirmDialog(null)} className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-[#f4eee4] text-stone-700 text-xs font-bold">취소</button>
+                  <button onClick={() => { const fn = confirmDialog.onConfirm; setConfirmDialog(null); if (fn) fn(); }} className={`flex-1 min-h-[44px] py-2.5 rounded-xl text-white text-xs font-extrabold ${confirmDialog.danger === false ? 'bg-stone-800' : 'bg-rose-700'}`}>{confirmDialog.confirmText || '삭제하기'}</button>
                 </div>
               </div>
             </div>
@@ -2064,7 +2225,7 @@
                 <form onSubmit={handleEmailLogin} className="space-y-2.5">
                   <input type="email" autoComplete="email" placeholder="이메일" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} className="w-full bg-[#f7f4ef] border border-[#d6cec2] rounded-xl px-3.5 py-2.5 text-xs font-medium outline-none focus:bg-white focus:border-amber-700" />
                   <input type="password" autoComplete="current-password" placeholder="비밀번호" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} className="w-full bg-[#f7f4ef] border border-[#d6cec2] rounded-xl px-3.5 py-2.5 text-xs font-medium outline-none focus:bg-white focus:border-amber-700" />
-                  <button type="submit" disabled={authLoading} className="w-full bg-stone-800 hover:bg-stone-900 disabled:opacity-50 text-white py-3 rounded-xl text-xs font-extrabold shadow-sm active:scale-95 transition">{authLoading ? '로그인 중...' : '로그인'}</button>
+                  <button type="submit" disabled={authLoading} className="w-full min-h-[44px] bg-stone-800 hover:bg-stone-900 disabled:opacity-50 text-white py-3 rounded-xl text-xs font-extrabold shadow-sm active:scale-95 transition">{authLoading ? '로그인 중...' : '로그인'}</button>
                   <button type="button" onClick={() => setShowAuthModal(false)} className="w-full bg-[#f4eee4] text-stone-700 py-2.5 rounded-xl text-xs font-bold">로그인 없이 로컬 모드로 보기</button>
                 </form>
               </div>
@@ -2092,7 +2253,7 @@
                   </div>
                 </div>
                 {dbErrorMsg && <div className="p-3 bg-[#fdf3f2] border border-[#f5d5d2] rounded-xl text-[11px] font-bold text-[#9e3b33]">{dbErrorMsg}</div>}
-                <button type="button" onClick={handleLogout} className="w-full bg-rose-700 hover:bg-rose-800 text-white py-3 rounded-xl text-xs font-extrabold active:scale-95 transition">로그아웃</button>
+                <button type="button" onClick={handleLogout} className="w-full min-h-[44px] bg-rose-700 hover:bg-rose-800 text-white py-3 rounded-xl text-xs font-extrabold active:scale-95 transition">로그아웃</button>
               </div>
             </div>
           )}
@@ -2119,7 +2280,7 @@
                   <button onClick={copyGeminiFaxPrompt} className="flex-1 bg-[#f4eee4] text-stone-700 py-2 rounded-xl text-xs font-bold active:scale-95 transition">추출 명령어 복사</button>
                 </div>
                 <textarea rows="6" value={pasteText} onChange={(e) => setPasteText(e.target.value)} placeholder="제미나이 답변을 그대로 붙여넣으세요. 2장 이상의 JSON을 이어 붙여도 자동 병합합니다." className="w-full bg-[#f7f4ef] border border-[#d6cec2] rounded-2xl p-3 text-xs font-mono outline-none focus:bg-white focus:border-amber-700" />
-                <button onClick={handleProcessPastedText} className="w-full bg-stone-800 hover:bg-stone-900 text-white py-3 rounded-2xl text-xs font-extrabold shadow-md active:scale-95 transition">지금 바로 분류{autoDownloadExcel ? ' & 엑셀 다운' : '하기'}</button>
+                <button onClick={handleProcessPastedText} className="w-full min-h-[44px] bg-stone-800 hover:bg-stone-900 text-white py-3 rounded-2xl text-xs font-extrabold shadow-md active:scale-95 transition">지금 바로 분류{autoDownloadExcel ? ' & 엑셀 다운' : '하기'}</button>
               </div>
             </div>
           )}
@@ -2348,7 +2509,7 @@
                       <button
                         type="button"
                         onClick={() => applyFixedShopsToDoc(activeDoc)}
-                        className="w-full bg-[#fef9ec] hover:bg-[#fcf1d4] border border-[#f2deb0] text-amber-900 py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center active:scale-95 transition"
+                        className="w-full min-h-[44px] bg-[#fef9ec] hover:bg-[#fcf1d4] border border-[#f2deb0] text-amber-900 py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center active:scale-95 transition"
                       >
                         <Icon name="star" size={14} filled={true} className="mr-1.5 text-amber-500" />
                         고정 방문업체 한 번에 선택 ({fixedShopCount}곳 지정됨)
@@ -2449,7 +2610,7 @@
                                 </div>
                                 <div className="flex items-center space-x-1.5 mt-0.5 pl-6">
                                   {row.completedFlag && <span className="text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 shrink-0">하차완료</span>}
-                                  {row.address && <p className="text-[11px] text-stone-400 truncate max-w-[150px]">{row.address}</p>}
+                                  {row.address && <p className="text-sm font-semibold text-stone-600 truncate max-w-[170px]">{row.address}</p>}
                                 </div>
                               </td>
                               <td className="py-3 px-1.5 text-center" onClick={(e) => { if (row.isSplit) e.stopPropagation(); }}>
@@ -2523,7 +2684,7 @@
                                   {row.isSplit && <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800">절반</span>}
                                   <h4 className={`font-extrabold text-sm truncate ${row.completedFlag ? 'line-through text-stone-500' : 'text-stone-800'}`}>{row.name}</h4>
                                 </div>
-                                <p className="text-[11px] text-stone-500 leading-snug">{row.address || '주소 정보 없음'}</p>
+                                <p className="text-sm font-semibold text-stone-600 leading-snug">{row.address || '주소 정보 없음'}</p>
                               </div>
 
                               <div className="text-right shrink-0 flex flex-col items-end space-y-1">
@@ -2547,7 +2708,7 @@
                             <button
                               type="button"
                               onClick={() => toggleDeliveryComplete(activeDoc, row.origIdx)}
-                              className={`w-full py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center active:scale-[0.98] transition shadow-sm ${
+                              className={`w-full min-h-[44px] py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center active:scale-[0.98] transition shadow-sm ${
                                 row.completedFlag
                                   ? 'bg-emerald-700 text-white'
                                   : 'bg-stone-800 hover:bg-stone-900 text-[#fdfbf7]'
@@ -2833,7 +2994,7 @@
                                 <span className="truncate">{name}</span>
                                 {info.rep ? <span className="text-[11px] font-semibold text-stone-500 shrink-0">({info.rep})</span> : null}
                               </div>
-                              <div className="text-[10px] text-stone-400 truncate mt-0.5">{info.address || '주소미입력'} · {info.phone || '번호미입력'}</div>
+                              <div className="text-xs font-medium text-stone-600 truncate mt-0.5">{info.address || '주소미입력'} · {info.phone || '번호미입력'}</div>
                             </div>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
