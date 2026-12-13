@@ -363,6 +363,9 @@
     const GEO_CACHE_KEY = 'rice_red_bean_geo_cache_v3';
     // 체크한 목록 순서 저장: { docId: [origIdx, ...] }
     const CHECKED_ORDER_KEY = 'rice_red_bean_checked_order_v3';
+    // 로컬 미동기 변경분 표시: { history: { docId: 'upsert'|'delete' }, master: bool, payouts: bool }
+    // 로그아웃/오프라인에서 만든 변경이 로그인 후 클라우드 스냅샷에 덮여 사라지지 않게 보호
+    const LOCAL_DIRTY_KEY = 'rice_red_bean_dirty_v3';
     const ALL_REGIONS = ['제주시', '신제주', '서쪽', '동쪽', '서귀포', '미분류'];
 
     // 현재 연-월 (YYYY-MM)
@@ -674,6 +677,47 @@
       }
     };
 
+    // 카카오 지오코더 주소 검색 + 타임아웃: 콜백이 오지 않아도 timeoutMs 뒤 null로 풀려
+    // 지도·내비 흐름이 무한 대기하지 않음 (실패 처리는 기존 null 경로 그대로)
+    const addressSearchWithTimeout = (geocoder, address, timeoutMs = 3000) => new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+      const timer = setTimeout(() => done(null), timeoutMs);
+      try {
+        geocoder.addressSearch(address, (result, st) => {
+          clearTimeout(timer);
+          const okStatus = (window.kakao && window.kakao.maps && window.kakao.maps.services) ? window.kakao.maps.services.Status.OK : 'OK';
+          if (st === okStatus && result && result[0]) done({ x: Number(result[0].x), y: Number(result[0].y) });
+          else done(null);
+        });
+      } catch (e) { clearTimeout(timer); done(null); }
+    });
+
+    // 클라우드 스냅샷과 로컬 미동기 변경분 병합:
+    // - dirty 'delete' 문서는 스냅샷에 있어도 숨김 (클라우드 삭제 재시도 대상)
+    // - dirty 'upsert' 문서는 로컬 버전 우선, 클라우드에 없으면 로컬 전용으로 유지
+    // - dirty가 아닌 로컬 전용 문서는 클라우드 기준대로 제거 (다른 기기 삭제 전파 유지)
+    const mergeHistorySnapshot = (cloudDocs, localDocs, dirtyHistory) => {
+      const dirty = dirtyHistory || {};
+      const localById = {};
+      (localDocs || []).forEach(d => { if (d && d.id) localById[d.id] = d; });
+      const cloudIds = new Set();
+      const merged = [];
+      (cloudDocs || []).forEach(doc => {
+        if (!doc || !doc.id) return;
+        cloudIds.add(doc.id);
+        if (dirty[doc.id] === 'delete') return;
+        if (dirty[doc.id] === 'upsert' && localById[doc.id]) merged.push(localById[doc.id]);
+        else merged.push(doc);
+      });
+      (localDocs || []).forEach(doc => {
+        if (!doc || !doc.id || cloudIds.has(doc.id)) return;
+        if (dirty[doc.id] === 'upsert') merged.push(doc);
+      });
+      merged.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      return merged;
+    };
+
     // 하차지 지도 (카카오맵): 주소를 지오코딩해 마커로 표시, 결과는 localStorage 캐시
     const DeliveryMap = ({ rows }) => {
       const mapRef = useRef(null);
@@ -709,13 +753,7 @@
             let coord = geoCache[r.address] || null;
             if (!coord && geocoder) {
               try {
-                coord = await new Promise((resolve) => {
-                  geocoder.addressSearch(r.address, (result, st) => {
-                    if (st === window.kakao.maps.services.Status.OK && result && result[0]) {
-                      resolve({ x: Number(result[0].x), y: Number(result[0].y) });
-                    } else resolve(null);
-                  });
-                });
+                coord = await addressSearchWithTimeout(geocoder, r.address);
               } catch (e) { coord = null; }
               if (coord) { geoCache[r.address] = coord; cacheDirty = true; }
             }
@@ -855,26 +893,120 @@
         toastTimerRef.current = setTimeout(() => setToast(null), 4000);
       };
 
+      // --- 로컬 미동기 변경분(dirty) 보호 ---
+      // 로그아웃/오프라인에서 만든 변경을 표시해 두고, 로그인 후 스냅샷 수신 시
+      // 덮어쓰지 않고 병합한 뒤 클라우드에 올려 반영함
+      const historyRef = useRef(history);
+      const masterDataRef = useRef(masterData);
+      const monthlyPayoutsRef = useRef(monthlyPayouts);
+      useEffect(() => { historyRef.current = history; }, [history]);
+      useEffect(() => { masterDataRef.current = masterData; }, [masterData]);
+      useEffect(() => { monthlyPayoutsRef.current = monthlyPayouts; }, [monthlyPayouts]);
+      const firstHistorySnapRef = useRef(true);
+
+      const dirtyRef = useRef((() => {
+        try {
+          const saved = JSON.parse(localStorage.getItem(LOCAL_DIRTY_KEY) || 'null');
+          if (saved && typeof saved === 'object') {
+            return { history: saved.history || {}, master: Boolean(saved.master), payouts: Boolean(saved.payouts) };
+          }
+        } catch (e) {}
+        return { history: {}, master: false, payouts: false };
+      })());
+      const persistDirty = () => { try { localStorage.setItem(LOCAL_DIRTY_KEY, JSON.stringify(dirtyRef.current)); } catch (e) {} };
+      const markHistoryDirty = (docId, kind) => {
+        if (!docId) return;
+        dirtyRef.current = { ...dirtyRef.current, history: { ...dirtyRef.current.history, [docId]: kind } };
+        persistDirty();
+      };
+      const clearHistoryDirty = (docId) => {
+        if (!dirtyRef.current.history[docId]) return;
+        const next = { ...dirtyRef.current.history };
+        delete next[docId];
+        dirtyRef.current = { ...dirtyRef.current, history: next };
+        persistDirty();
+      };
+      const setMasterDirty = (v) => {
+        if (dirtyRef.current.master === v) return;
+        dirtyRef.current = { ...dirtyRef.current, master: v };
+        persistDirty();
+      };
+      const setPayoutsDirty = (v) => {
+        if (dirtyRef.current.payouts === v) return;
+        dirtyRef.current = { ...dirtyRef.current, payouts: v };
+        persistDirty();
+      };
+
+      const flushingDirtyRef = useRef(false);
+      // 미동기 변경분을 클라우드에 올려 반영 (스냅샷 수신 시 호출, 실패분은 표시를 남겨 재시도)
+      const flushDirtyToCloud = async () => {
+        if (!dbRef.current || flushingDirtyRef.current) return;
+        const histIds = Object.keys(dirtyRef.current.history || {});
+        if (histIds.length === 0 && !dirtyRef.current.master && !dirtyRef.current.payouts) return;
+        flushingDirtyRef.current = true;
+        try {
+          for (const docId of histIds) {
+            const kind = dirtyRef.current.history[docId];
+            if (!kind) continue;
+            try {
+              if (kind === 'delete') {
+                await dbRef.current.collection('rrb_history').doc(docId).delete();
+                clearHistoryDirty(docId);
+              } else {
+                const localDoc = (historyRef.current || []).find(h => h.id === docId);
+                if (!localDoc) { clearHistoryDirty(docId); continue; }
+                const payload = serializeHistoryDoc(localDoc, localDoc.itemType);
+                const sentJson = JSON.stringify(payload);
+                await dbRef.current.collection('rrb_history').doc(docId).set(payload);
+                // 업로드 도중 또 수정됐으면 표시를 남겨 다음 기회에 다시 올림
+                const currentDoc = (historyRef.current || []).find(h => h.id === docId);
+                if (currentDoc && JSON.stringify(serializeHistoryDoc(currentDoc, currentDoc.itemType)) === sentJson) clearHistoryDirty(docId);
+              }
+            } catch (e) { /* 실패분은 다음 스냅샷/로그인 때 재시도 */ }
+          }
+          if (dirtyRef.current.master) {
+            try {
+              const sentJson = JSON.stringify(masterDataRef.current);
+              await dbRef.current.collection('rrb_master').doc('all_shops').set({
+                shopsJson: sentJson,
+                count: Object.keys(masterDataRef.current).length,
+                updatedAt: Date.now()
+              });
+              if (JSON.stringify(masterDataRef.current) === sentJson) setMasterDirty(false);
+            } catch (e) {}
+          }
+          if (dirtyRef.current.payouts) {
+            try {
+              const sentJson = JSON.stringify(monthlyPayoutsRef.current);
+              await dbRef.current.collection('rrb_master').doc('monthly_payouts').set({
+                payoutsJson: sentJson,
+                updatedAt: Date.now()
+              });
+              if (JSON.stringify(monthlyPayoutsRef.current) === sentJson) setPayoutsDirty(false);
+            } catch (e) {}
+          }
+        } finally {
+          flushingDirtyRef.current = false;
+        }
+      };
+
       // --- 카카오맵/내비 연동 + 체크 목록 순서 ---
       const geocodeAddress = (address) => new Promise((resolve) => {
         let cached = null;
         try { const c = JSON.parse(localStorage.getItem(GEO_CACHE_KEY) || '{}'); cached = c[address] || null; } catch (e) {}
         if (cached) return resolve(cached);
         if (!window.kakao || !window.kakao.maps || !window.kakao.maps.services) return resolve(null);
-        try {
-          const geocoder = new window.kakao.maps.services.Geocoder();
-          geocoder.addressSearch(address, (result, st) => {
-            if (st === window.kakao.maps.services.Status.OK && result && result[0]) {
-              const coord = { x: Number(result[0].x), y: Number(result[0].y) };
-              try {
-                const c = JSON.parse(localStorage.getItem(GEO_CACHE_KEY) || '{}');
-                c[address] = coord;
-                localStorage.setItem(GEO_CACHE_KEY, JSON.stringify(c));
-              } catch (e) {}
-              resolve(coord);
-            } else resolve(null);
-          });
-        } catch (e) { resolve(null); }
+        const geocoder = new window.kakao.maps.services.Geocoder();
+        addressSearchWithTimeout(geocoder, address).then((coord) => {
+          if (coord) {
+            try {
+              const c = JSON.parse(localStorage.getItem(GEO_CACHE_KEY) || '{}');
+              c[address] = coord;
+              localStorage.setItem(GEO_CACHE_KEY, JSON.stringify(c));
+            } catch (e) {}
+          }
+          resolve(coord);
+        });
       });
 
       const ensureKakaoInit = () => {
@@ -1068,11 +1200,17 @@
             setShowAuthModal(false);
             setDbStatus('connecting');
             dbRef.current = firestore;
+            firstHistorySnapRef.current = true;
 
             unsubMaster = firestore.collection('rrb_master').doc('all_shops').onSnapshot((docSnap) => {
               masterSyncReadyRef.current = true;
               setDbStatus('connected');
               setDbErrorMsg('');
+              if (dirtyRef.current.master) {
+                // 로컬 미동기 명단 수정이 있으면 스냅샷으로 덮지 않고 로컬을 클라우드에 올림
+                flushDirtyToCloud();
+                return;
+              }
               if (docSnap.exists) {
                 const d = docSnap.data();
                 if (d && d.shopsJson) {
@@ -1096,12 +1234,26 @@
                 loaded.push({ ...d, id: docSnap.id, data: parsedRows });
               });
               loaded.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-              setHistory(loaded);
-              if (loaded.length > 0) setSelectedDeliveryDocId(prev => prev || loaded[0].id);
+              // 로컬 미동기 변경분은 스냅샷에 덮이지 않게 병합하고, 클라우드에 올려 반영
+              const merged = mergeHistorySnapshot(loaded, historyRef.current, dirtyRef.current.history);
+              setHistory(merged);
+              if (merged.length > 0) setSelectedDeliveryDocId(prev => prev || merged[0].id);
+              if (firstHistorySnapRef.current) {
+                firstHistorySnapRef.current = false;
+                const cloudIdSet = new Set(loaded.map(d => d.id));
+                const preservedCount = merged.filter(d => !cloudIdSet.has(d.id)).length;
+                if (preservedCount > 0) showToast(`로컬에만 있던 내역 ${preservedCount}건을 클라우드에 동기화합니다.`, 'info');
+              }
+              flushDirtyToCloud();
             }, handleSyncError);
 
             // 월별 정산금(받은 돈) 1문서 통합 동기화
             unsubPayouts = firestore.collection('rrb_master').doc('monthly_payouts').onSnapshot((docSnap) => {
+              if (dirtyRef.current.payouts) {
+                // 로컬 미동기 정산금 수정이 있으면 스냅샷으로 덮지 않고 로컬을 클라우드에 올림
+                flushDirtyToCloud();
+                return;
+              }
               if (docSnap.exists) {
                 const d = docSnap.data();
                 if (d && d.payoutsJson) {
@@ -1166,16 +1318,18 @@
         setMasterData(nextMaster);
         const localSaved = writeLocalStorage(LOCAL_MASTER_KEY, JSON.stringify(nextMaster));
         if (!localSaved) showToast("로컬 저장 공간 부족으로 브라우저에 캐시하지 못했습니다.", "error");
-        if (!dbRef.current) return { synced: false, reason: 'offline' };
+        if (!dbRef.current) { setMasterDirty(true); return { synced: false, reason: 'offline' }; }
         try {
           await dbRef.current.collection('rrb_master').doc('all_shops').set({
             shopsJson: JSON.stringify(nextMaster),
             count: Object.keys(nextMaster).length,
             updatedAt: Date.now()
           });
+          setMasterDirty(false);
           setDbStatus('connected');
           return { synced: true, reason: null };
         } catch (err) {
+          setMasterDirty(true);
           const code = err && err.code ? err.code : 'unknown';
           if (code === 'resource-exhausted') setDbStatus('quota');
           else if (code === 'permission-denied') setDbStatus('denied');
@@ -1207,6 +1361,7 @@
         writeLocalStorage(LOCAL_PAYOUTS_KEY, JSON.stringify(nextPayouts));
 
         if (!dbRef.current) {
+          setPayoutsDirty(true);
           showToast(numericVal > 0 ? `${ym} ${itemLabel}정산금 ${numericVal.toLocaleString()}원 저장 (로컬)` : `${ym} ${itemLabel}정산금이 초기화되었습니다.`, "info");
           return;
         }
@@ -1215,8 +1370,10 @@
             payoutsJson: JSON.stringify(nextPayouts),
             updatedAt: Date.now()
           });
+          setPayoutsDirty(false);
           showToast(numericVal > 0 ? `${ym} ${itemLabel}정산금 ${numericVal.toLocaleString()}원 클라우드 저장 완료!` : `${ym} ${itemLabel}정산금이 초기화되었습니다.`, "success");
         } catch (err) {
+          setPayoutsDirty(true);
           showToast("클라우드 저장 실패로 로컬에만 반영되었습니다.", "error");
         }
       };
@@ -1583,14 +1740,17 @@
           if (dbRef.current) {
             try {
               await dbRef.current.collection('rrb_history').doc(docId).set(serializeHistoryDoc(newDoc, itemType));
+              clearHistoryDirty(docId);
               showToast(
                 totalMismatch ? `팩스 합계(${expectedTotal}포)와 추출 합계(${totalSacks}포)가 다릅니다.` : `분류 및 저장 완료 (총 ${totalSacks}포${fixedNote})${alertSuffix}`,
                 (totalMismatch || unregisteredList.length > 0 || typoList.length > 0) ? "error" : "success"
               );
             } catch (e) {
+              markHistoryDirty(docId, 'upsert');
               showToast(`클라우드 저장 실패로 로컬에만 보관됨 (총 ${totalSacks}포${fixedNote})${alertSuffix}`, "error");
             }
           } else {
+            markHistoryDirty(docId, 'upsert');
             showToast(
               totalMismatch ? `팩스 합계(${expectedTotal}포)와 추출 합계(${totalSacks}포)가 다릅니다.` : `로컬 저장 완료 (총 ${totalSacks}포${fixedNote})${alertSuffix}`,
               (totalMismatch || unregisteredList.length > 0 || typoList.length > 0) ? "error" : "success"
@@ -1632,9 +1792,13 @@
         if (dbRef.current) {
           try {
             await dbRef.current.collection('rrb_history').doc(updatedDoc.id).set(serializeHistoryDoc(updatedDoc, selectedItemType), { merge: true });
+            clearHistoryDirty(updatedDoc.id);
           } catch (e) {
+            markHistoryDirty(updatedDoc.id, 'upsert');
             showToast("클라우드 동기화에 실패해 로컬에만 반영되었습니다.", "error");
           }
+        } else {
+          markHistoryDirty(updatedDoc.id, 'upsert');
         }
       };
 
@@ -1776,11 +1940,14 @@
         if (dbRef.current) {
           try {
             await dbRef.current.collection('rrb_history').doc(docId).delete();
+            clearHistoryDirty(docId);
             showToast("클라우드 내역이 삭제되었습니다.", "success");
           } catch (err) {
+            markHistoryDirty(docId, 'delete');
             showToast("클라우드 삭제 실패로 로컬에서만 제거되었습니다.", "error");
           }
         } else {
+          markHistoryDirty(docId, 'delete');
           showToast("내역이 삭제되었습니다.", "success");
         }
       };
