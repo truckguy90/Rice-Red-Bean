@@ -1,0 +1,25 @@
+<?xml version='1.0' encoding='utf-8'?>
+<widget id="com.riceredbean.app" version="1.0.0" xmlns="http://www.w3.org/ns/widgets">
+    <name>RiceRedBean</name>
+    <description>제주 떡집 물류 권역 분류 앱</description>
+    <author>RiceRedBean</author>
+    <content src="https://truckguy90.github.io/Rice-Red-Bean/" />
+    <access origin="*" />
+    <allow-intent href="http://*/*" />
+    <allow-intent href="https://*/*" />
+    <preference name="Orientation" value="portrait" />
+    <preference name="Fullscreen" value="false" />
+    <preference name="AndroidPersistentStorage" value="local" />
+    <preference name="SplashScreen" value="splash" />
+    <preference name="AutoHideSplashScreen" value="true" />
+    <preference name="SplashScreenDelay" value="2000" />
+    <preference name="FadeSplashScreen" value="true" />
+    <preference name="FadeSplashScreenDuration" value="300" />
+    <preference name="ShowSplashScreenSpinner" value="false" />
+    <preference name="AndroidWindowSplashScreenBackground" value="#e8e4dc" />
+    <platform name="android">
+        <preference name="AndroidWindowSplashScreenAnimatedIcon" value="splash.png" />
+        <icon src="icon-512.png" />
+        <splash src="splash.png" />
+    </platform>
+</widget>
