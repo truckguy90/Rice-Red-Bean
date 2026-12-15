@@ -724,8 +724,9 @@
       const activeIwRef = useRef(null); // 열린 인포윈도우 1개만 유지
       const [status, setStatus] = useState('지도를 준비하고 있습니다…');
       const [mapOnlySelected, setMapOnlySelected] = useState(true); // 기본값: 선택한 하차지만 표시
+      const [mapHideCompleted, setMapHideCompleted] = useState(false); // 완료 숨기기 (기본 꺼짐: 완료 업체는 회색 핀으로 표시)
       const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-      const visibleRows = mapOnlySelected ? rows.filter(r => r.selectedFlag) : rows;
+      const visibleRows = rows.filter(r => (!mapOnlySelected || r.selectedFlag) && (!mapHideCompleted || !r.completedFlag));
       // 주소·업체명도 키에 포함해 주소 수정 시 지도가 즉시 갱신됨
       const rowsKey = useMemo(() => visibleRows.map(r => r.origIdx + ':' + (r.completedFlag ? 1 : 0) + ':' + (r.mySacksVal || 0) + ':' + (r.totalRowSacks || 0) + ':' + (r.address || '') + ':' + (r.name || '') + ':' + (r.selectedFlag ? 1 : 0)).join('|'), [visibleRows]);
 
@@ -738,7 +739,8 @@
           }
           const targets = visibleRows.filter(r => r.address);
           if (targets.length === 0) {
-            if (!cancelled) setStatus(mapOnlySelected ? '선택한 하차지가 없습니다. [전체]를 누르면 모든 하차지를 볼 수 있습니다.' : '지도에 표시할 주소가 없습니다.');
+            const hiddenDoneCount = mapHideCompleted ? rows.filter(r => r.address && r.completedFlag && (!mapOnlySelected || r.selectedFlag)).length : 0;
+            if (!cancelled) setStatus(hiddenDoneCount > 0 ? '남은 하차지가 없습니다. [완료 숨기기]를 끄면 완료한 곳도 볼 수 있습니다.' : (mapOnlySelected ? '선택한 하차지가 없습니다. [전체]를 누르면 모든 하차지를 볼 수 있습니다.' : '지도에 표시할 주소가 없습니다.'));
             return;
           }
           if (!cancelled) setStatus('주소 ' + targets.length + '곳을 지도에 표시하고 있습니다…');
@@ -766,10 +768,18 @@
           const center = new window.kakao.maps.LatLng(points[0].y, points[0].x);
           const map = new window.kakao.maps.Map(mapRef.current, { center, level: 8 });
           const bounds = new window.kakao.maps.LatLngBounds();
+          // 하차 완료 업체는 회색 핀 + 체크 표시로 구분 (미완료는 기본 핀 그대로)
+          let doneMarkerImage = null;
+          try {
+            const donePinSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="36" viewBox="0 0 28 36"><path d="M14 0C6.3 0 0 6.3 0 14c0 10.5 14 22 14 22s14-11.5 14-22C28 6.3 21.7 0 14 0z" fill="#a8a29e"/><circle cx="14" cy="14" r="8" fill="#ffffff"/><path d="M10 14.5l2.8 2.8L18.5 11" fill="none" stroke="#78716c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+            doneMarkerImage = new window.kakao.maps.MarkerImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(donePinSvg), new window.kakao.maps.Size(28, 36), { offset: new window.kakao.maps.Point(14, 36) });
+          } catch (e) { doneMarkerImage = null; }
           points.forEach(p => {
             const pos = new window.kakao.maps.LatLng(p.y, p.x);
             bounds.extend(pos);
-            const marker = new window.kakao.maps.Marker({ map, position: pos, title: p.name });
+            const markerOpts = { map, position: pos, title: p.name };
+            if (p.completedFlag && doneMarkerImage) markerOpts.image = doneMarkerImage;
+            const marker = new window.kakao.maps.Marker(markerOpts);
             // 선택한 곳은 내가 돌릴 포대수, 미선택 곳은 전체 포대수 + '미선택' 표시 (0포 표시 방지)
             const sacksText = p.selectedFlag ? (p.mySacksVal + '포') : ((p.totalRowSacks || 0) + '포 · 미선택');
             const iw = new window.kakao.maps.InfoWindow({ content: '<div style="padding:8px 10px;font-size:12px;line-height:1.5;min-width:140px;"><b>' + escHtml(p.name) + '</b><br/>' + escHtml(p.address) + '<br/>' + sacksText + (p.completedFlag ? ' · 하차완료' : '') + '</div>', removable: true });
@@ -797,11 +807,12 @@
             <div className="flex items-center gap-1">
               <button type="button" onClick={() => setMapOnlySelected(true)} className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition ${mapOnlySelected ? 'bg-stone-800 text-white shadow-sm' : 'bg-[#f4eee4] text-stone-500'}`}>선택한 하차지만</button>
               <button type="button" onClick={() => setMapOnlySelected(false)} className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition ${!mapOnlySelected ? 'bg-stone-800 text-white shadow-sm' : 'bg-[#f4eee4] text-stone-500'}`}>전체</button>
+              <button type="button" onClick={() => setMapHideCompleted(v => !v)} className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition ${mapHideCompleted ? 'bg-stone-800 text-white shadow-sm' : 'bg-[#f4eee4] text-stone-500'}`}>완료 숨기기</button>
             </div>
             <span className="text-[11px] text-stone-400 font-bold text-right w-full">{status}</span>
           </div>
           <div ref={mapRef} className="w-full h-[380px] bg-[#f4eee4]"></div>
-          <p className="px-4 py-2.5 text-[11px] text-stone-400 leading-relaxed">마커를 누르면 업체명·주소·포대수가 뜹니다. 주소가 없는 곳은 지도에 표시되지 않습니다.</p>
+          <p className="px-4 py-2.5 text-[11px] text-stone-400 leading-relaxed">마커를 누르면 업체명·주소·포대수가 뜹니다. 회색 체크 핀은 하차 완료한 곳입니다. 주소가 없는 곳은 지도에 표시되지 않습니다.</p>
         </div>
       );
     };
