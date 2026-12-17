@@ -2005,7 +2005,7 @@
       };
 
       const exportToExcel = async (docToExport, overrideItemType = null) => {
-        if (!docToExport || !docToExport.data) return;
+        if (!docToExport || !docToExport.data) { showToast('엑셀로 만들 데이터가 없습니다.', 'error'); return; }
         if (typeof XLSX === 'undefined') { showToast('엑셀 라이브러리(XLSX)가 아직 로드되지 않았습니다. 잠시 후 다시 눌러주세요.', 'error'); return; }
         try {
         const recoveredData = [];
@@ -2380,23 +2380,48 @@
           { fitToHeight: 1 },
           { fitToHeight: 0 }
         ];
+        // 최종 바이트 확보: 인쇄 설정 주입까지 마친 파일을 저장한다.
+        let finalBytes;
         try {
           const rawBytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
-          const finalBytes = await injectPrintSettings(rawBytes, printSettings);
-          const blob = new Blob([finalBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-          const blobUrl = URL.createObjectURL(blob);
-          const anchor = document.createElement('a');
-          anchor.href = blobUrl;
-          anchor.download = outputFileName;
-          document.body.appendChild(anchor);
-          anchor.click();
-          anchor.remove();
-          setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+          finalBytes = await injectPrintSettings(rawBytes, printSettings);
         } catch (postErr) {
-          console.error('인쇄 설정 주입 실패, 기본 방식으로 저장합니다:', postErr);
-          XLSX.writeFile(wb, outputFileName);
+          console.error('인쇄 설정 주입 실패, 기본 파일로 저장합니다:', postErr);
+          finalBytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
         }
-        showToast(`'${outputFileName}' 다운로드 완료 (SUM 수식 적용)`, "success");
+        // APK(Cordova WebView)는 blob 다운로드를 처리하지 못해 파일이 저장되지 않는다.
+        // 공유 시트(navigator.share)를 먼저 시도하고, 안 되면 앵커 다운로드로 넘긴다.
+        const xlsxBlob = new Blob([finalBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        const xlsxFile = new File([xlsxBlob], outputFileName, { type: xlsxBlob.type });
+        const isAndroidWebView = /Android/i.test(navigator.userAgent) && /;\s*wv\)/.test(navigator.userAgent);
+        const downloadByAnchor = () => {
+          const url = URL.createObjectURL(xlsxBlob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = outputFileName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+        };
+        const toastAfterAnchorDownload = () => {
+          if (isAndroidWebView) showToast('앱 안에서는 파일 저장이 안 될 수 있어요. 크롬에서 열어 다운로드해주세요.', "error");
+          else showToast(`'${outputFileName}' 다운로드 완료 (SUM 수식 적용)`, "success");
+        };
+        if (navigator.canShare && navigator.canShare({ files: [xlsxFile] })) {
+          try {
+            await navigator.share({ files: [xlsxFile], title: outputFileName });
+            showToast(`'${outputFileName}' 공유 완료 (SUM 수식 적용)`, "success");
+          } catch (shareErr) {
+            if (!(shareErr && shareErr.name === 'AbortError')) {
+              downloadByAnchor();
+              toastAfterAnchorDownload();
+            }
+          }
+        } else {
+          downloadByAnchor();
+          toastAfterAnchorDownload();
+        }
         } catch (err) {
           console.error('엑셀 내보내기 실패:', err);
           showToast('엑셀 만들기에 실패했습니다. 다시 시도해주세요.', 'error');
