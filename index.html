@@ -2004,7 +2004,7 @@
         }
       };
 
-      const exportToExcel = (docToExport, overrideItemType = null) => {
+      const exportToExcel = async (docToExport, overrideItemType = null) => {
         if (!docToExport || !docToExport.data) return;
         if (typeof XLSX === 'undefined') { showToast('엑셀 라이브러리(XLSX)가 아직 로드되지 않았습니다. 잠시 후 다시 눌러주세요.', 'error'); return; }
         try {
@@ -2026,6 +2026,8 @@
         const wb = XLSX.utils.book_new();
         const itemLabel = overrideItemType || docToExport.itemType || (docToExport.fileName && docToExport.fileName.includes("팥") ? "팥" : selectedItemType);
         const isBean = itemLabel === "팥";
+        // 미국산 수량이 전부 비어 있으면 미국산(포) 열 자체를 빼서 인쇄 너비를 줄인다
+        const showUs = !isBean && recoveredData.some(d => (Number(d.usSacks) || 0) > 0);
 
         // 엑셀 스타일 팔레트: 무채색 스톤 계열 (앱 테마 #f5f2eb와 맞춤)
         const XL = {
@@ -2051,11 +2053,11 @@
           left: C === 0 ? xlFrameSide : xlThin,
           right: C === lastC ? xlFrameSide : xlThin
         });
-        const xlMargins = { left: 0.35, right: 0.35, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 };
+        const xlMargins = { left: 0.25, right: 0.25, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 };
         const xlNumFmt = '#,##0';
 
-        const buildRegionSheet = (regionsList) => {
-          const colCount = isBean ? 5 : 6;
+        const buildRegionSheet = (regionsList, bannerRows) => {
+          const colCount = showUs ? 6 : 5;
           const sData = [];
           const sMerges = [];
           const sRowTypes = [];
@@ -2065,12 +2067,13 @@
           regionsList.forEach(regionName => {
             const items = recoveredData.filter(d => d.region === regionName);
             if (items.length === 0) return;
-            sData.push(isBean ? [regionName, "", "", "", ""] : [regionName, "", "", "", "", ""]);
+            if (bannerRows) bannerRows[regionName] = currentRow;
+            sData.push([regionName, ...Array(colCount - 1).fill("")]);
             sMerges.push({ s: { r: currentRow, c: 0 }, e: { r: currentRow, c: colCount - 1 } });
             sRowTypes.push({ type: 'banner' });
             currentRow++;
 
-            sData.push(isBean ? ["상호", "대표자", "주소", "전화번호", "25kg(포)"] : ["상호", "대표자", "주소", "전화번호", "국산(포)", "미국산(포)"]);
+            sData.push(isBean ? ["상호", "대표자", "주소", "전화번호", "25kg(포)"] : showUs ? ["상호", "대표자", "주소", "전화번호", "국산(포)", "미국산(포)"] : ["상호", "대표자", "주소", "전화번호", "국산(포)"]);
             sRowTypes.push({ type: 'header' });
             currentRow++;
 
@@ -2081,37 +2084,37 @@
               const usVal = Number(item.usSacks) || 0;
               sumKr += krVal;
               sumUs += usVal;
-              sData.push(isBean ? [item.name, item.rep, item.address, item.phone, krVal + usVal] : [item.name, item.rep, item.address, item.phone, krVal, item.usSacks]);
+              sData.push(isBean ? [item.name, item.rep, item.address, item.phone, krVal + usVal] : showUs ? [item.name, item.rep, item.address, item.phone, krVal, item.usSacks] : [item.name, item.rep, item.address, item.phone, krVal]);
               sRowTypes.push({ type: 'data', alt: dataIdx % 2 === 1 });
               currentRow++;
             });
             const dataEndExcelRow = currentRow;
 
-            sData.push(isBean ? ["", "", "", "합계", sumKr + sumUs] : ["", "", "", "합계", sumKr, sumUs]);
+            sData.push(isBean ? ["", "", "", "합계", sumKr + sumUs] : showUs ? ["", "", "", "합계", sumKr, sumUs] : ["", "", "", "합계", sumKr]);
             sumMetaList.push({ rowIdx: currentRow, startRow: dataStartExcelRow, endRow: dataEndExcelRow, sumKr: isBean ? (sumKr + sumUs) : sumKr, sumUs });
             sRowTypes.push({ type: 'sum' });
             currentRow++;
 
-            sData.push(isBean ? ["", "", "", "", ""] : ["", "", "", "", "", ""]);
+            sData.push(Array(colCount).fill(""));
             sRowTypes.push({ type: 'blank' });
             currentRow++;
           });
 
           if (sData.length === 0) {
-            sData.push(isBean ? ["해당 권역에 배정된 내역이 없습니다.", "", "", "", ""] : ["해당 권역에 배정된 내역이 없습니다.", "", "", "", "", ""]);
+            sData.push(["해당 권역에 배정된 내역이 없습니다.", ...Array(colCount - 1).fill("")]);
             sMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: colCount - 1 } });
             sRowTypes.push({ type: 'notice' });
           }
 
           const ws = XLSX.utils.aoa_to_sheet(sData);
           ws['!merges'] = sMerges;
-          ws['!cols'] = isBean ? [{ wch: 23 }, { wch: 12 }, { wch: 42 }, { wch: 15 }, { wch: 12 }] : [{ wch: 23 }, { wch: 12 }, { wch: 42 }, { wch: 15 }, { wch: 11 }, { wch: 11 }];
+          ws['!cols'] = isBean ? [{ wch: 23 }, { wch: 12 }, { wch: 42 }, { wch: 15 }, { wch: 12 }] : showUs ? [{ wch: 23 }, { wch: 12 }, { wch: 42 }, { wch: 15 }, { wch: 11 }, { wch: 11 }] : [{ wch: 23 }, { wch: 12 }, { wch: 42 }, { wch: 15 }, { wch: 11 }];
           ws['!rows'] = sRowTypes.map(rowInfo => ({ hpt: rowInfo.type === 'banner' ? 26 : rowInfo.type === 'header' ? 23 : rowInfo.type === 'sum' ? 23 : rowInfo.type === 'blank' ? 10 : rowInfo.type === 'notice' ? 22 : 20 }));
           ws['!margins'] = xlMargins;
 
           sumMetaList.forEach(meta => {
             ws[XLSX.utils.encode_cell({ r: meta.rowIdx, c: 4 })] = { t: 'n', f: `SUM(E${meta.startRow}:E${meta.endRow})`, v: meta.sumKr };
-            if (!isBean) ws[XLSX.utils.encode_cell({ r: meta.rowIdx, c: 5 })] = { t: 'n', f: `SUM(F${meta.startRow}:F${meta.endRow})`, v: meta.sumUs };
+            if (showUs) ws[XLSX.utils.encode_cell({ r: meta.rowIdx, c: 5 })] = { t: 'n', f: `SUM(F${meta.startRow}:F${meta.endRow})`, v: meta.sumUs };
           });
 
           const range = XLSX.utils.decode_range(ws['!ref']);
@@ -2122,28 +2125,24 @@
               const addr = XLSX.utils.encode_cell({ r: R, c: C });
               if (!ws[addr]) ws[addr] = { t: 's', v: '' };
               if (rowInfo.type === 'banner') {
-                ws[addr].s = { font: { name: XL_FONT, sz: 12, bold: true, color: { rgb: XL.inkStrong } }, fill: { fgColor: { rgb: XL.bannerFill } }, alignment: { horizontal: "left", vertical: "center", indent: 1 }, border: xlBorder(C, lastC, xlFrameSide, xlThin) };
+                ws[addr].s = { font: { name: XL_FONT, sz: 12, bold: true, color: { rgb: XL.inkStrong } }, fill: { fgColor: { rgb: XL.bannerFill } }, alignment: { horizontal: "center", vertical: "center" }, border: xlBorder(C, lastC, xlFrameSide, xlThin) };
               } else if (rowInfo.type === 'header') {
                 ws[addr].s = { font: { name: XL_FONT, sz: 11, bold: true, color: { rgb: XL.headerText } }, fill: { fgColor: { rgb: XL.headerFill } }, alignment: { horizontal: "center", vertical: "center" }, border: xlBorder(C, lastC, xlThin, { style: "thin", color: { rgb: XL.headerFill } }) };
               } else if (rowInfo.type === 'data') {
-                const isSackCol = isBean ? (C === 4) : (C === 4 || C === 5);
+                const isSackCol = showUs ? (C === 4 || C === 5) : (C === 4);
                 ws[addr].s = {
                   font: { name: XL_FONT, sz: 11, bold: isSackCol, color: { rgb: isSackCol ? XL.inkStrong : XL.ink } },
                   fill: rowInfo.alt ? { fgColor: { rgb: XL.zebraFill } } : undefined,
-                  alignment: isSackCol
-                    ? { horizontal: "right", vertical: "center", indent: 1 }
-                    : C === 0 || C === 2
-                      ? { horizontal: "left", vertical: "center", indent: 1, wrapText: C === 2 }
-                      : { horizontal: "center", vertical: "center" },
+                  alignment: { horizontal: "center", vertical: "center", wrapText: C === 2 },
                   border: xlBorder(C, lastC),
                   numFmt: isSackCol ? xlNumFmt : undefined
                 };
               } else if (rowInfo.type === 'sum') {
-                const isSackCol = isBean ? (C === 4) : (C === 4 || C === 5);
+                const isSackCol = showUs ? (C === 4 || C === 5) : (C === 4);
                 ws[addr].s = {
                   font: { name: XL_FONT, sz: 11, bold: true, color: { rgb: XL.inkStrong } },
                   fill: { fgColor: { rgb: XL.sumFill } },
-                  alignment: isSackCol ? { horizontal: "right", vertical: "center", indent: 1 } : { horizontal: "center", vertical: "center" },
+                  alignment: { horizontal: "center", vertical: "center" },
                   border: xlBorder(C, lastC, { style: "medium", color: { rgb: XL.sumTop } }, { style: "double", color: { rgb: XL.headerFill } }),
                   numFmt: isSackCol ? xlNumFmt : undefined
                 };
@@ -2155,29 +2154,30 @@
           return ws;
         };
 
-        XLSX.utils.book_append_sheet(wb, buildRegionSheet(['제주시', '신제주']), "제주시·신제주");
+        const regionBannerRows = {};
+        XLSX.utils.book_append_sheet(wb, buildRegionSheet(['제주시', '신제주'], regionBannerRows), "제주시·신제주");
         XLSX.utils.book_append_sheet(wb, buildRegionSheet(['서쪽', '동쪽', '서귀포', '미분류']), "서쪽·동쪽·서귀포");
 
-        const s3Data = [isBean ? ["지역", "번호", "상호", "대표자", "주소", "전화번호", "25kg(포)"] : ["지역", "번호", "상호", "대표자", "주소", "전화번호", "국산(포)", "미국산(포)"]];
+        const s3Data = [isBean ? ["지역", "번호", "상호", "대표자", "주소", "전화번호", "25kg(포)"] : showUs ? ["지역", "번호", "상호", "대표자", "주소", "전화번호", "국산(포)", "미국산(포)"] : ["지역", "번호", "상호", "대표자", "주소", "전화번호", "국산(포)"]];
         let totalKrAll = 0, totalUsAll = 0;
         recoveredData.forEach(item => {
           const krVal = Number(item.sacks) || 0;
           const usVal = Number(item.usSacks) || 0;
           totalKrAll += krVal;
           totalUsAll += usVal;
-          s3Data.push(isBean ? [item.region, item.no, item.name, item.rep, item.address, item.phone, krVal + usVal] : [item.region, item.no, item.name, item.rep, item.address, item.phone, krVal, item.usSacks]);
+          s3Data.push(isBean ? [item.region, item.no, item.name, item.rep, item.address, item.phone, krVal + usVal] : showUs ? [item.region, item.no, item.name, item.rep, item.address, item.phone, krVal, item.usSacks] : [item.region, item.no, item.name, item.rep, item.address, item.phone, krVal]);
         });
-        s3Data.push(isBean ? ["", "", "", "", "", "총합계", totalKrAll + totalUsAll] : ["", "", "", "", "", "총합계", totalKrAll, totalUsAll]);
+        s3Data.push(isBean ? ["", "", "", "", "", "총합계", totalKrAll + totalUsAll] : showUs ? ["", "", "", "", "", "총합계", totalKrAll, totalUsAll] : ["", "", "", "", "", "총합계", totalKrAll]);
 
         const ws3 = XLSX.utils.aoa_to_sheet(s3Data);
-        ws3['!cols'] = isBean ? [{ wch: 10 }, { wch: 7 }, { wch: 23 }, { wch: 12 }, { wch: 42 }, { wch: 15 }, { wch: 12 }] : [{ wch: 10 }, { wch: 7 }, { wch: 23 }, { wch: 12 }, { wch: 42 }, { wch: 15 }, { wch: 11 }, { wch: 11 }];
+        ws3['!cols'] = isBean ? [{ wch: 10 }, { wch: 7 }, { wch: 23 }, { wch: 12 }, { wch: 42 }, { wch: 15 }, { wch: 12 }] : showUs ? [{ wch: 10 }, { wch: 7 }, { wch: 23 }, { wch: 12 }, { wch: 42 }, { wch: 15 }, { wch: 11 }, { wch: 11 }] : [{ wch: 10 }, { wch: 7 }, { wch: 23 }, { wch: 12 }, { wch: 42 }, { wch: 15 }, { wch: 11 }];
         ws3['!margins'] = xlMargins;
         const range3 = XLSX.utils.decode_range(ws3['!ref']);
         const lastRow3 = range3.e.r;
         const lastC3 = range3.e.c;
         ws3['!rows'] = s3Data.map((_, R) => ({ hpt: R === 0 ? 23 : R === lastRow3 ? 23 : 20 }));
         ws3[XLSX.utils.encode_cell({ r: lastRow3, c: 6 })] = { t: 'n', f: `SUM(G2:G${lastRow3})`, v: isBean ? (totalKrAll + totalUsAll) : totalKrAll };
-        if (!isBean) ws3[XLSX.utils.encode_cell({ r: lastRow3, c: 7 })] = { t: 'n', f: `SUM(H2:H${lastRow3})`, v: totalUsAll };
+        if (showUs) ws3[XLSX.utils.encode_cell({ r: lastRow3, c: 7 })] = { t: 'n', f: `SUM(H2:H${lastRow3})`, v: totalUsAll };
 
         for (let R = range3.s.r; R <= range3.e.r; ++R) {
           for (let C = range3.s.c; C <= range3.e.c; ++C) {
@@ -2186,25 +2186,21 @@
             if (R === 0) {
               ws3[addr].s = { font: { name: XL_FONT, sz: 11, bold: true, color: { rgb: XL.headerText } }, fill: { fgColor: { rgb: XL.headerFill } }, alignment: { horizontal: "center", vertical: "center" }, border: xlBorder(C, lastC3, xlThin, { style: "thin", color: { rgb: XL.headerFill } }) };
             } else if (R === lastRow3) {
-              const isSackCol = isBean ? (C === 6) : (C === 6 || C === 7);
+              const isSackCol = showUs ? (C === 6 || C === 7) : (C === 6);
               ws3[addr].s = {
                 font: { name: XL_FONT, sz: 11, bold: true, color: { rgb: XL.inkStrong } },
                 fill: { fgColor: { rgb: XL.sumFill } },
-                alignment: isSackCol ? { horizontal: "right", vertical: "center", indent: 1 } : { horizontal: "center", vertical: "center" },
+                alignment: { horizontal: "center", vertical: "center" },
                 border: xlBorder(C, lastC3, { style: "medium", color: { rgb: XL.sumTop } }, { style: "double", color: { rgb: XL.headerFill } }),
                 numFmt: isSackCol ? xlNumFmt : undefined
               };
             } else {
-              const isSackCol = isBean ? (C === 6) : (C === 6 || C === 7);
+              const isSackCol = showUs ? (C === 6 || C === 7) : (C === 6);
               const isMutedCol = C === 0 || C === 1;
               ws3[addr].s = {
                 font: { name: XL_FONT, sz: 11, bold: isSackCol, color: { rgb: isSackCol ? XL.inkStrong : isMutedCol ? XL.muted : XL.ink } },
                 fill: R % 2 === 0 ? { fgColor: { rgb: XL.zebraFill } } : undefined,
-                alignment: isSackCol
-                  ? { horizontal: "right", vertical: "center", indent: 1 }
-                  : C === 2 || C === 4
-                    ? { horizontal: "left", vertical: "center", indent: 1, wrapText: C === 4 }
-                    : { horizontal: "center", vertical: "center" },
+                alignment: { horizontal: "center", vertical: "center", wrapText: C === 4 },
                 border: xlBorder(C, lastC3),
                 numFmt: isSackCol ? xlNumFmt : undefined
               };
@@ -2213,14 +2209,193 @@
         }
         const supplySheetName = `${itemLabel} 업체별 공급내역`;
         XLSX.utils.book_append_sheet(wb, ws3, supplySheetName);
-        // 인쇄 시 업체별 시트 머리글 행 반복
+        // 인쇄 영역을 표 범위로 고정하고, 업체별 시트는 머리글 행을 페이지마다 반복
+        // (방향·페이지 맞춤·페이지 나눔·꼬리말은 xlsx-js-style가 기록하지 못해 아래 후처리로 주입)
         wb.Workbook = wb.Workbook || {};
-        wb.Workbook.Names = (wb.Workbook.Names || []).concat([{ Name: '_xlnm.Print_Titles', Sheet: 2, Ref: `'${supplySheetName}'!$1:$1` }]);
+        const printAreaNames = wb.SheetNames.map((sheetName, sheetIdx) => ({
+          Name: '_xlnm.Print_Area',
+          Sheet: sheetIdx,
+          Ref: `'${sheetName}'!${wb.Sheets[sheetName]['!ref'].replace(/([A-Z]+)(\d+)/g, '$$$1$$$2')}`
+        }));
+        wb.Workbook.Names = (wb.Workbook.Names || []).concat(printAreaNames, [{ Name: '_xlnm.Print_Titles', Sheet: 2, Ref: `'${supplySheetName}'!$1:$1` }]);
 
         const now = new Date();
         const yymmdd = `${String(now.getFullYear()).slice(-2)}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
         const outputFileName = `${itemLabel})떡집 ${itemLabel}배달_${yymmdd}.xlsx`;
-        XLSX.writeFile(wb, outputFileName);
+
+        // 인쇄 설정 후처리: xlsx-js-style가 기록하지 못하는 A4 가로·페이지 맞춤·페이지 나눔·꼬리말을
+        // 생성된 xlsx(zip)의 시트 XML에 직접 주입한다. 외부 라이브러리 없이 zip을 풀고 다시 묶는다.
+        const injectPrintSettings = async (arrayBuffer, settingsList) => {
+          const bytes = new Uint8Array(arrayBuffer);
+          const view = new DataView(arrayBuffer);
+          // EOCD(중앙 디렉터리 끝 레코드) 찾기
+          let eocd = -1;
+          for (let i = bytes.length - 22; i >= 0; i--) {
+            if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+          }
+          if (eocd < 0) throw new Error('zip 형식이 아닙니다');
+          const entryCount = view.getUint16(eocd + 10, true);
+          let cdPos = view.getUint32(eocd + 16, true);
+          const entries = [];
+          const decoder = new TextDecoder('utf-8');
+          for (let n = 0; n < entryCount; n++) {
+            if (view.getUint32(cdPos, true) !== 0x02014b50) throw new Error('zip 중앙 디렉터리 손상');
+            const method = view.getUint16(cdPos + 10, true);
+            const modTime = view.getUint16(cdPos + 12, true);
+            const modDate = view.getUint16(cdPos + 14, true);
+            const compSize = view.getUint32(cdPos + 20, true);
+            const nameLen = view.getUint16(cdPos + 28, true);
+            const extraLen = view.getUint16(cdPos + 30, true);
+            const commentLen = view.getUint16(cdPos + 32, true);
+            const localOffset = view.getUint32(cdPos + 42, true);
+            const name = decoder.decode(bytes.subarray(cdPos + 46, cdPos + 46 + nameLen));
+            const localNameLen = view.getUint16(localOffset + 26, true);
+            const localExtraLen = view.getUint16(localOffset + 28, true);
+            const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+            entries.push({ name, method, modTime, modDate, data: bytes.subarray(dataStart, dataStart + compSize) });
+            cdPos += 46 + nameLen + extraLen + commentLen;
+          }
+          const inflateRaw = async (data) => {
+            const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+            return new Uint8Array(await new Response(stream).arrayBuffer());
+          };
+          for (const entry of entries) {
+            entry.raw = entry.method === 8 ? await inflateRaw(entry.data) : entry.data;
+          }
+          // 시트 순서 → 파일 경로 매핑 (workbook.xml + rels)
+          const byName = {};
+          entries.forEach(e => { byName[e.name] = e; });
+          const sheetPaths = settingsList.map((_, idx) => `xl/worksheets/sheet${idx + 1}.xml`);
+          if (byName['xl/workbook.xml'] && byName['xl/_rels/workbook.xml.rels']) {
+            const wbXml = decoder.decode(byName['xl/workbook.xml'].raw);
+            const relsXml = decoder.decode(byName['xl/_rels/workbook.xml.rels'].raw);
+            const relTargets = {};
+            relsXml.replace(/<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g, (m, id, target) => { relTargets[id] = target; return m; });
+            let sheetIdx = 0;
+            wbXml.replace(/<sheet[^>]*r:id="([^"]+)"/g, (m, rid) => {
+              const target = relTargets[rid];
+              if (target && sheetIdx < sheetPaths.length) {
+                sheetPaths[sheetIdx] = target.startsWith('/') ? target.slice(1) : (target.startsWith('xl/') ? target : 'xl/' + target);
+              }
+              sheetIdx++;
+              return m;
+            });
+          }
+          const injectSheetXml = (xml, setting) => {
+            if (/<pageSetUpPr[^>]*\/>/.test(xml)) {
+              xml = xml.replace(/<pageSetUpPr[^>]*\/>/, '<pageSetUpPr fitToPage="1"/>');
+            } else if (xml.includes('<sheetPr>')) {
+              xml = xml.replace('<sheetPr>', '<sheetPr><pageSetUpPr fitToPage="1"/>');
+            } else if (/<sheetPr[^>]*\/>/.test(xml)) {
+              xml = xml.replace(/<sheetPr[^>]*\/>/, '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>');
+            } else {
+              xml = xml.replace(/(<worksheet[^>]*>)/, '$1<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>');
+            }
+            xml = xml.replace(/<pageSetup[^>]*\/>/g, '')
+                     .replace(/<headerFooter>[\s\S]*?<\/headerFooter>/g, '')
+                     .replace(/<rowBreaks[\s\S]*?<\/rowBreaks>/g, '');
+            const parts = `<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="${setting.fitToHeight}"/>`
+              + '<headerFooter><oddFooter>&amp;C&amp;P / &amp;N</oddFooter></headerFooter>'
+              + (setting.breakId != null ? `<rowBreaks count="1" manualBreakCount="1"><brk id="${setting.breakId}" min="0" max="16383" man="1"/></rowBreaks>` : '');
+            const marginsMatch = xml.match(/<pageMargins[^>]*\/>/);
+            if (marginsMatch) {
+              const at = marginsMatch.index + marginsMatch[0].length;
+              xml = xml.slice(0, at) + parts + xml.slice(at);
+            } else if (xml.includes('<ignoredErrors')) {
+              xml = xml.replace('<ignoredErrors', parts + '<ignoredErrors');
+            } else {
+              xml = xml.replace('</worksheet>', parts + '</worksheet>');
+            }
+            return xml;
+          };
+          const encoder = new TextEncoder();
+          settingsList.forEach((setting, idx) => {
+            const entry = byName[sheetPaths[idx]];
+            if (!entry) throw new Error('시트 파일을 찾지 못했습니다: ' + sheetPaths[idx]);
+            entry.raw = encoder.encode(injectSheetXml(decoder.decode(entry.raw), setting));
+          });
+          // zip 재조립 (무압축 저장; SheetJS도 무압축으로 쓴다)
+          const crcTable = [];
+          for (let n = 0; n < 256; n++) {
+            let c = n;
+            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+            crcTable[n] = c >>> 0;
+          }
+          const crc32 = (data) => {
+            let crc = 0xFFFFFFFF;
+            for (let i = 0; i < data.length; i++) crc = crcTable[(crc ^ data[i]) & 0xFF] ^ (crc >>> 8);
+            return (crc ^ 0xFFFFFFFF) >>> 0;
+          };
+          const chunks = [];
+          const central = [];
+          let offset = 0;
+          entries.forEach(entry => {
+            const nameBytes = encoder.encode(entry.name);
+            const crc = crc32(entry.raw);
+            const local = new DataView(new ArrayBuffer(30));
+            local.setUint32(0, 0x04034b50, true);
+            local.setUint16(4, 20, true);
+            local.setUint16(6, 0x0800, true);
+            local.setUint16(8, 0, true);
+            local.setUint16(10, entry.modTime, true);
+            local.setUint16(12, entry.modDate, true);
+            local.setUint32(14, crc, true);
+            local.setUint32(18, entry.raw.length, true);
+            local.setUint32(22, entry.raw.length, true);
+            local.setUint16(26, nameBytes.length, true);
+            local.setUint16(28, 0, true);
+            chunks.push(new Uint8Array(local.buffer), nameBytes, entry.raw);
+            const cen = new DataView(new ArrayBuffer(46));
+            cen.setUint32(0, 0x02014b50, true);
+            cen.setUint16(4, 20, true);
+            cen.setUint16(6, 20, true);
+            cen.setUint16(8, 0x0800, true);
+            cen.setUint16(10, 0, true);
+            cen.setUint16(12, entry.modTime, true);
+            cen.setUint16(14, entry.modDate, true);
+            cen.setUint32(16, crc, true);
+            cen.setUint32(20, entry.raw.length, true);
+            cen.setUint32(24, entry.raw.length, true);
+            cen.setUint16(28, nameBytes.length, true);
+            cen.setUint32(42, offset, true);
+            central.push(new Uint8Array(cen.buffer), nameBytes);
+            offset += 30 + nameBytes.length + entry.raw.length;
+          });
+          const cdSize = central.reduce((sum, c) => sum + c.length, 0);
+          const end = new DataView(new ArrayBuffer(22));
+          end.setUint32(0, 0x06054b50, true);
+          end.setUint16(8, entries.length, true);
+          end.setUint16(10, entries.length, true);
+          end.setUint32(12, cdSize, true);
+          end.setUint32(16, offset, true);
+          const out = new Uint8Array(offset + cdSize + 22);
+          let pos = 0;
+          chunks.concat(central, [new Uint8Array(end.buffer)]).forEach(c => { out.set(c, pos); pos += c.length; });
+          return out;
+        };
+
+        const sinjejuBannerRow = regionBannerRows['신제주'];
+        const printSettings = [
+          { fitToHeight: 0, breakId: (sinjejuBannerRow > 0 ? sinjejuBannerRow : null) },
+          { fitToHeight: 1 },
+          { fitToHeight: 0 }
+        ];
+        try {
+          const rawBytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+          const finalBytes = await injectPrintSettings(rawBytes, printSettings);
+          const blob = new Blob([finalBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+          const blobUrl = URL.createObjectURL(blob);
+          const anchor = document.createElement('a');
+          anchor.href = blobUrl;
+          anchor.download = outputFileName;
+          document.body.appendChild(anchor);
+          anchor.click();
+          anchor.remove();
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+        } catch (postErr) {
+          console.error('인쇄 설정 주입 실패, 기본 방식으로 저장합니다:', postErr);
+          XLSX.writeFile(wb, outputFileName);
+        }
         showToast(`'${outputFileName}' 다운로드 완료 (SUM 수식 적용)`, "success");
         } catch (err) {
           console.error('엑셀 내보내기 실패:', err);
