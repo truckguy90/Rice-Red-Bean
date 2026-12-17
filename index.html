@@ -2005,7 +2005,7 @@
       };
 
       const exportToExcel = (docToExport, overrideItemType = null) => {
-        if (!docToExport || !docToExport.data) return;
+        if (!docToExport || !docToExport.data) { showToast('내보낼 내역 데이터가 없습니다. 내역서를 먼저 불러와 주세요.', 'error'); return; }
         if (typeof XLSX === 'undefined') { showToast('엑셀 라이브러리(XLSX)가 아직 로드되지 않았습니다. 잠시 후 다시 눌러주세요.', 'error'); return; }
         try {
         const recoveredData = [];
@@ -2220,8 +2220,38 @@
         const now = new Date();
         const yymmdd = `${String(now.getFullYear()).slice(-2)}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
         const outputFileName = `${itemLabel})떡집 ${itemLabel}배달_${yymmdd}.xlsx`;
-        XLSX.writeFile(wb, outputFileName);
-        showToast(`'${outputFileName}' 다운로드 완료 (SUM 수식 적용)`, "success");
+        // APK(Cordova WebView)는 blob 다운로드를 처리하지 못해 XLSX.writeFile로는 파일이 저장되지 않는다.
+        // 바이트를 직접 만들어 공유 시트(navigator.share)를 먼저 시도하고, 안 되면 앵커 다운로드로 넘긴다.
+        const xlsxBytes = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+        const xlsxBlob = new Blob([xlsxBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        const xlsxFile = new File([xlsxBlob], outputFileName, { type: xlsxBlob.type });
+        const isAndroidWebView = /Android/i.test(navigator.userAgent) && /;\s*wv\)/.test(navigator.userAgent);
+        const downloadByAnchor = () => {
+          const url = URL.createObjectURL(xlsxBlob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = outputFileName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+        };
+        const toastAfterAnchorDownload = () => {
+          if (isAndroidWebView) showToast('앱 안에서는 파일 저장이 안 될 수 있어요. 크롬에서 열어 다운로드해주세요.', "error");
+          else showToast(`'${outputFileName}' 다운로드 완료 (SUM 수식 적용)`, "success");
+        };
+        if (navigator.canShare && navigator.canShare({ files: [xlsxFile] })) {
+          navigator.share({ files: [xlsxFile], title: outputFileName })
+            .then(() => showToast(`'${outputFileName}' 공유 완료 (SUM 수식 적용)`, "success"))
+            .catch((shareErr) => {
+              if (shareErr && shareErr.name === 'AbortError') return; // 사용자가 공유 취소
+              downloadByAnchor();
+              toastAfterAnchorDownload();
+            });
+        } else {
+          downloadByAnchor();
+          toastAfterAnchorDownload();
+        }
         } catch (err) {
           console.error('엑셀 내보내기 실패:', err);
           showToast('엑셀 만들기에 실패했습니다. 다시 시도해주세요.', 'error');
