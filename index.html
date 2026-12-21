@@ -591,7 +591,7 @@
       return Boolean(row.completed);
     };
 
-    // 선택한 하차지의 담당 포대 수량 (절반/수동 조정 반영)
+    // 선택한 하차지의 담당 포대 수량 (듀오 자동 입력/수동 조정 반영)
     const getEffectiveSelectedSacks = (row) => {
       if (!isRowSelected(row)) return 0;
       if (row.mySacks !== undefined && row.mySacks !== null) return Number(row.mySacks) || 0;
@@ -1869,15 +1869,15 @@
         await persistDocUpdate({ ...latest, data: updatedData });
       };
 
-      // 절반 수량 토글
-      const toggleHalfDelivery = async (docObj, rowIndex) => {
+      // 솔로/듀오 토글 (듀오: 팀 배달이라 담당 수량 자동 입력, 솔로: 전체)
+      const toggleDuoDelivery = async (docObj, rowIndex) => {
         if (!docObj) return;
         const updatedData = docObj.data.map((item, idx) => {
           if (idx === rowIndex) {
             const total = (Number(item.sacks) || 0) + (Number(item.usSacks) || 0);
             const selectedNow = isRowSelected(item);
-            const isCurrentlySplit = Boolean(selectedNow && item.mySacks !== undefined && item.mySacks !== null && Number(item.mySacks) < total);
-            if (isCurrentlySplit) return { ...item, selected: true, mySacks: null };
+            const isCurrentlyDuo = Boolean(selectedNow && item.mySacks !== undefined && item.mySacks !== null && Number(item.mySacks) < total);
+            if (isCurrentlyDuo) return { ...item, selected: true, mySacks: null };
             const halfVal = total >= 2 ? Math.floor(total / 2) : total;
             return { ...item, selected: true, mySacks: halfVal };
           }
@@ -2954,7 +2954,7 @@
                 const completedFlag = Boolean(r.completed);
                 const mySacksVal = getEffectiveSelectedSacks(r);
                 const doneSacksVal = getEffectiveCompletedSacks(r);
-                const isSplit = Boolean(selectedFlag && r.mySacks !== undefined && r.mySacks !== null && Number(r.mySacks) < totalRowSacks);
+                const isDuo = Boolean(selectedFlag && r.mySacks !== undefined && r.mySacks !== null && Number(r.mySacks) < totalRowSacks);
                 return {
                   ...r,
                   name: resolved.name,
@@ -2969,7 +2969,7 @@
                   totalRowSacks,
                   mySacksVal,
                   doneSacksVal,
-                  isSplit
+                  isDuo
                 };
               }) : [];
 
@@ -2994,6 +2994,8 @@
               const fixedSelectedCount = fixedSelectedRows.length;
               const fixedSelectedSacks = fixedSelectedRows.reduce((acc, cur) => acc + cur.mySacksVal, 0);
               const selectedPlaces = selectedFilteredRows.length;
+              const duoSelectedCount = selectedFilteredRows.filter(r => r.isDuo).length;
+              const soloSelectedCount = selectedPlaces - duoSelectedCount;
               const completedPlaces = completedFilteredRows.length;
 
               const targetIndices = filteredRows.map(r => r.origIdx);
@@ -3109,6 +3111,10 @@
                         <span className="text-amber-300 flex items-center"><Icon name="star" size={12} filled={true} className="mr-1" />★ 고정 중 선택</span>
                         <span className="text-stone-200">{fixedSelectedCount}곳 · {fixedSelectedSacks}포</span>
                       </div>
+                      <div className="flex justify-between text-[11px] font-bold">
+                        <span className="text-stone-300">솔로 / 듀오</span>
+                        <span className="text-stone-200">솔로 {soloSelectedCount}곳 · 듀오 {duoSelectedCount}곳</span>
+                      </div>
                       <div className="w-full bg-stone-700 rounded-full h-2 overflow-hidden">
                         <div className="bg-emerald-400 h-2 transition-all duration-300" style={{ width: `${completionRate}%` }}></div>
                       </div>
@@ -3162,6 +3168,7 @@
                                   </button>
                                   <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold shrink-0 ${row.resolvedRegion === '미분류' ? 'bg-rose-100 text-rose-800' : 'bg-[#ede8df] text-stone-600'}`}>{row.resolvedRegion}</span>
                                   {row.dayVal && <span className="text-[10px] px-1.5 py-0.5 rounded font-extrabold shrink-0 bg-sky-100 text-sky-800">{row.dayVal}일차</span>}
+                                  {row.isDuo && <span className="text-[10px] px-1.5 py-0.5 rounded font-extrabold shrink-0 bg-amber-100 text-amber-800">듀오</span>}
                                   <span className="font-extrabold text-sm text-stone-800 truncate">{row.name}</span>
                                 </div>
                                 <div className="flex items-center space-x-1.5 mt-0.5 pl-6">
@@ -3169,8 +3176,8 @@
                                   {row.address && <p className="text-sm font-semibold text-stone-600 truncate max-w-[170px]">{row.address}</p>}
                                 </div>
                               </td>
-                              <td className="py-3 px-1.5 text-center" onClick={(e) => { if (dayAssignMode === null && row.isSplit) e.stopPropagation(); }}>
-                                {row.isSplit ? (
+                              <td className="py-3 px-1.5 text-center" onClick={(e) => { if (dayAssignMode === null && row.isDuo) e.stopPropagation(); }}>
+                                {row.isDuo ? (
                                   <div className="flex flex-col items-center space-y-1">
                                     <div><span className="text-base font-black text-amber-700">{row.mySacksVal}</span><span className="text-[10px] font-bold text-stone-400">/{row.totalRowSacks}포</span></div>
                                     <div className="flex items-center space-x-1">
@@ -3195,9 +3202,9 @@
                                     <button
                                       type="button"
                                       disabled={dayAssignMode !== null}
-                                      onClick={() => toggleHalfDelivery(activeDoc, row.origIdx)}
-                                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition active:scale-95 ${row.isSplit ? 'bg-amber-600 text-white shadow-sm' : 'bg-[#f4eee4] text-stone-600'}`}
-                                    >절반</button>
+                                      onClick={() => toggleDuoDelivery(activeDoc, row.origIdx)}
+                                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition active:scale-95 ${row.isDuo ? 'bg-amber-600 text-white shadow-sm' : 'bg-[#f4eee4] text-stone-600'}`}
+                                    >{row.isDuo ? '솔로' : '듀오'}</button>
                                   )}
                                 </div>
                               </td>
@@ -3240,7 +3247,7 @@
                                   {row.isFixed && <Icon name="star" size={13} filled={true} className="text-amber-500" />}
                                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#f4eee4] text-stone-600">{row.resolvedRegion}</span>
                                   {row.dayVal && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-sky-100 text-sky-800">{row.dayVal}일차</span>}
-                                  {row.isSplit && <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800">절반</span>}
+                                  {row.isDuo && <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800">듀오</span>}
                                   <h4 className={`font-extrabold text-sm truncate ${row.completedFlag ? 'line-through text-stone-500' : 'text-stone-800'}`}>{row.name}</h4>
                                 </div>
                                 <p className="text-sm font-semibold text-stone-600 leading-snug">{row.address || '주소 정보 없음'}</p>
@@ -3249,9 +3256,9 @@
                               <div className="text-right shrink-0 flex flex-col items-end space-y-1">
                                 <div>
                                   <span className={`text-lg font-black ${row.completedFlag ? 'text-emerald-700' : 'text-amber-700'}`}>{row.mySacksVal}</span>
-                                  <span className="text-xs font-bold text-stone-600 ml-0.5">{row.isSplit ? `/${row.totalRowSacks}포` : '포'}</span>
+                                  <span className="text-xs font-bold text-stone-600 ml-0.5">{row.isDuo ? `/${row.totalRowSacks}포` : '포'}</span>
                                 </div>
-                                {row.isSplit && (
+                                {row.isDuo && (
                                   <div className="flex items-center space-x-1">
                                     <button type="button" onClick={() => adjustMySacks(activeDoc, row.origIdx, -1)} className="w-5 h-5 rounded bg-[#e8dfd1] text-stone-700 font-black text-xs flex items-center justify-center">-</button>
                                     <button type="button" onClick={() => adjustMySacks(activeDoc, row.origIdx, 1)} className="w-5 h-5 rounded bg-[#e8dfd1] text-stone-700 font-black text-xs flex items-center justify-center">+</button>
@@ -3284,7 +3291,7 @@
                                 {row.address && <button type="button" title="카카오내비로 이 곳 안내" onClick={() => openKakaoNavi([{ name: row.name, address: row.address }])} className="bg-[#fee500] text-stone-900 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold">내비</button>}
                               </div>
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                {row.totalRowSacks >= 2 && <button onClick={() => toggleHalfDelivery(activeDoc, row.origIdx)} className={`flex-1 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold ${row.isSplit ? 'bg-amber-600 text-white' : 'bg-[#f4eee4] text-stone-700'}`}>{row.isSplit ? '전체' : '절반'}</button>}
+                                {row.totalRowSacks >= 2 && <button onClick={() => toggleDuoDelivery(activeDoc, row.origIdx)} className={`flex-1 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold ${row.isDuo ? 'bg-amber-600 text-white' : 'bg-[#f4eee4] text-stone-700'}`}>{row.isDuo ? '솔로' : '듀오'}</button>}
                                 <button onClick={() => toggleDeliverySelect(activeDoc, row.origIdx)} className="flex-1 bg-[#fdf3f2] text-[#9e3b33] px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border border-[#f5d5d2]">제외</button>
                               </div>
                             </div>
