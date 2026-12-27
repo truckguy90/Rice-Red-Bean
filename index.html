@@ -3287,7 +3287,7 @@
                             <div className="pt-1 border-t border-[#e8e1d7] space-y-1.5">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 {row.address && <button type="button" onClick={async () => { const ok = await copyTextSafe(row.address); if (ok) showToast(`'${row.name}' 주소 복사 완료`, "success"); }} className="flex-1 bg-[#f4eee4] text-stone-700 py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center active:scale-95 transition"><Icon name="copy" size={12} className="mr-1" />주소복사</button>}
-                                {row.phone && <a href={`tel:${row.phone.replace(/[^0-9]/g, '')}`} className="flex-1 bg-[#e3ece6] text-[#2c5e43] py-1.5 px-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center active:scale-95 transition"><Icon name="phone" size={12} className="mr-1" />전화걸기</a>}
+                                {row.phone && <a href={`tel:${String(row.phone).replace(/[^0-9+]/g, '').replace(/(?!^)\+/g, '')}`} className="flex-1 bg-[#e3ece6] text-[#2c5e43] py-1.5 px-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center active:scale-95 transition"><Icon name="phone" size={12} className="mr-1" />전화걸기</a>}
                                 {row.address && <button type="button" title="카카오내비로 이 곳 안내" onClick={() => openKakaoNavi([{ name: row.name, address: row.address }])} className="bg-[#fee500] text-stone-900 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold">내비</button>}
                               </div>
                               <div className="flex items-center gap-1.5 flex-wrap">
