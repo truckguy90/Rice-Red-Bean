@@ -8,6 +8,9 @@
     <allow-intent href="http://*/*" />
     <allow-intent href="https://*/*" />
     <allow-intent href="tel:*" />
+    <allow-intent href="intent:*" />
+    <allow-intent href="kakaonavi:*" />
+    <allow-intent href="market:*" />
     <preference name="Orientation" value="portrait" />
     <preference name="Fullscreen" value="false" />
     <preference name="AndroidPersistentStorage" value="local" />

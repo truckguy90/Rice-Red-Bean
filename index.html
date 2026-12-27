@@ -1108,6 +1108,7 @@
         const viaPoints = targets.slice(0, -1).map(p => ({ name: p.name, x: p.x, y: p.y }));
         if (withCoord.length > 4) showToast('최대 4곳(경유지 3곳 + 목적지 1곳)까지 전달됩니다.', 'info');
         try {
+          showToast('카카오내비를 실행합니다…', 'info');
           window.Kakao.Navi.start({ name: dest.name, x: dest.x, y: dest.y, coordType: 'wgs84', ...(viaPoints.length > 0 ? { viaPoints } : {}) });
         } catch (e) {
           console.error('카카오내비 실행 실패:', e);
