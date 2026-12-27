@@ -610,6 +610,19 @@
       if (!row.completed) return 0;
       return mine;
     };
+    // 하차 순번 (1~n 숫자 직접 등록, 없으면 null). 겹치면 기존 순서대로, 비면 뒤로
+    const getRowSeq = (row) => {
+      const n = row ? Number(row.seq) : NaN;
+      return (Number.isInteger(n) && n >= 1) ? n : null;
+    };
+    const sortRowsBySeq = (rows) => [...(rows || [])].sort((a, b) => {
+      const sa = getRowSeq(a), sb = getRowSeq(b);
+      if (sa !== null && sb !== null && sa !== sb) return sa - sb;
+      if (sa !== null && sb === null) return -1;
+      if (sa === null && sb !== null) return 1;
+      return (a.origIdx ?? 0) - (b.origIdx ?? 0);
+    });
+
     // 부분 하차 여부: 일부만 내리고 남은 포대/건이 있는 상태
     const isPartialDelivery = (row) => {
       if (!row) return false;
@@ -750,7 +763,7 @@
       const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       const visibleRows = rows.filter(r => (!mapOnlySelected || r.selectedFlag) && (!mapHideCompleted || !r.completedFlag));
       // 주소·업체명도 키에 포함해 주소 수정 시 지도가 즉시 갱신됨
-      const rowsKey = useMemo(() => visibleRows.map(r => r.origIdx + ':' + (r.completedFlag ? 1 : 0) + ':' + (r.mySacksVal || 0) + ':' + (r.totalRowSacks || 0) + ':' + (r.address || '') + ':' + (r.name || '') + ':' + (r.selectedFlag ? 1 : 0)).join('|'), [visibleRows]);
+      const rowsKey = useMemo(() => visibleRows.map(r => r.origIdx + ':' + (r.seqVal || '') + ':' + (r.completedFlag ? 1 : 0) + ':' + (r.mySacksVal || 0) + ':' + (r.totalRowSacks || 0) + ':' + (r.address || '') + ':' + (r.name || '') + ':' + (r.selectedFlag ? 1 : 0)).join('|'), [visibleRows]);
 
       useEffect(() => {
         let cancelled = false;
@@ -781,7 +794,7 @@
               } catch (e) { coord = null; }
               if (coord) { geoCache[r.address] = coord; cacheDirty = true; }
             }
-            if (coord) points.push({ name: r.name, address: r.address, selectedFlag: r.selectedFlag, mySacksVal: r.mySacksVal, totalRowSacks: r.totalRowSacks, completedFlag: r.completedFlag, partialFlag: r.partialFlag, doneSacksVal: r.doneSacksVal, x: coord.x, y: coord.y });
+            if (coord) points.push({ name: r.name, address: r.address, selectedFlag: r.selectedFlag, mySacksVal: r.mySacksVal, totalRowSacks: r.totalRowSacks, completedFlag: r.completedFlag, partialFlag: r.partialFlag, doneSacksVal: r.doneSacksVal, seqVal: r.seqVal, x: coord.x, y: coord.y });
           }
           if (cacheDirty) { try { localStorage.setItem(GEO_CACHE_KEY, JSON.stringify(geoCache)); } catch (e) {} }
           if (cancelled) return;
@@ -802,6 +815,14 @@
             const markerOpts = { map, position: pos, title: p.name };
             if (p.completedFlag && doneMarkerImage) markerOpts.image = doneMarkerImage;
             const marker = new window.kakao.maps.Marker(markerOpts);
+            // 순번 핀: 등록된 순번 숫자를 지도에 그대로 표시
+            if (p.seqVal && window.kakao.maps.CustomOverlay) {
+              const pinEl = document.createElement('div');
+              pinEl.textContent = String(p.seqVal);
+              pinEl.style.cssText = 'width:28px;height:28px;border-radius:9999px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:14px;color:#fcd34d;background:' + (p.completedFlag ? '#78716c' : '#292524') + ';border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.35);cursor:pointer;';
+              const overlay = new window.kakao.maps.CustomOverlay({ map, position: pos, content: pinEl, yAnchor: 1.6 });
+              pinEl.addEventListener('click', () => { if (activeIwRef.current) activeIwRef.current.close(); activeIwRef.current = iw; iw.open(map, marker); });
+            }
             // 선택한 곳은 내가 돌릴 포대수, 미선택 곳은 전체 포대수 + '미선택' 표시 (0포 표시 방지)
             const sacksText = p.selectedFlag ? (p.mySacksVal + '포') : ((p.totalRowSacks || 0) + '포 · 미선택');
             const iw = new window.kakao.maps.InfoWindow({ content: '<div style="padding:8px 10px;font-size:12px;line-height:1.5;min-width:140px;"><b>' + escHtml(p.name) + '</b><br/>' + escHtml(p.address) + '<br/>' + sacksText + (p.completedFlag ? ' · 하차완료' : (p.partialFlag ? ' · 부분 하차 ' + p.doneSacksVal + '/' + p.mySacksVal + '포' : '')) + '</div>', removable: true });
@@ -1138,6 +1159,8 @@
         try { localStorage.setItem(CHECKED_ORDER_KEY, JSON.stringify(newOrder)); } catch (e) {}
       };
       const getOrderedCheckedIdxs = (docId, selectedRows) => {
+        // 순번이 하나라도 등록돼 있으면 순번 순서 우선 (겹침·빈 순번은 기존 순서 유지)
+        if ((selectedRows || []).some(r => getRowSeq(r) !== null)) return sortRowsBySeq(selectedRows).map(r => r.origIdx);
         const saved = checkedOrder[docId] || [];
         const known = saved.filter(i => selectedRows.some(r => r.origIdx === i));
         const knownSet = new Set(known);
@@ -1907,6 +1930,15 @@
         const latest = (historyRef.current || []).find(h => h.id === docObj.id) || docObj;
         const num = value === '' ? null : Math.max(0, Math.floor(Number(value) || 0));
         const updatedData = (latest.data || []).map((item, idx) => idx !== rowIndex ? item : { ...item, selected: true, [field]: num });
+        await persistDocUpdate({ ...latest, data: updatedData });
+      };
+
+      // 하차 순번 등록 (숫자 직접 입력, 비우면 순번 없음)
+      const setRowSeq = async (docObj, rowIndex, value) => {
+        if (!docObj) return;
+        const latest = (historyRef.current || []).find(h => h.id === docObj.id) || docObj;
+        const num = value === '' ? null : Math.max(1, Math.floor(Number(value) || 0)) || null;
+        const updatedData = (latest.data || []).map((item, idx) => idx !== rowIndex ? item : { ...item, seq: num });
         await persistDocUpdate({ ...latest, data: updatedData });
       };
 
@@ -3011,6 +3043,7 @@
                   mySacksVal,
                   doneSacksVal,
                   partialFlag: isPartialDelivery(r),
+                  seqVal: getRowSeq(r),
                   totalCasesVal: Number(r.totalCases) || 0,
                   doneCasesVal: Number(r.deliveredCases) || 0,
                   isDuo
@@ -3202,6 +3235,7 @@
                                   </button>
                                   <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold shrink-0 ${row.resolvedRegion === '미분류' ? 'bg-rose-100 text-rose-800' : 'bg-[#ede8df] text-stone-600'}`}>{row.resolvedRegion}</span>
                                   {row.dayVal ? <button type="button" title="일차 변경" onClick={(e) => { e.stopPropagation(); setDayPickRow(dayPickRow === row.origIdx ? null : row.origIdx); }} className="text-[10px] px-1.5 py-0.5 rounded font-extrabold shrink-0 bg-sky-100 text-sky-800">{row.dayVal}일차</button> : (row.selectedFlag && <button type="button" title="일차 지정" onClick={(e) => { e.stopPropagation(); setDayPickRow(dayPickRow === row.origIdx ? null : row.origIdx); }} className="text-[10px] px-1.5 py-0.5 rounded font-extrabold shrink-0 bg-stone-100 text-stone-500">미정</button>)}
+                                  {row.seqVal && <span className="text-[10px] px-1.5 py-0.5 rounded font-extrabold shrink-0 bg-stone-800 text-amber-300">순번 {row.seqVal}</span>}
                                   {row.isDuo && <span className="text-[10px] px-1.5 py-0.5 rounded font-extrabold shrink-0 bg-amber-100 text-amber-800">듀오</span>}
                                   <span className="font-extrabold text-sm text-stone-800 truncate">{row.name}</span>
                                 </div>
@@ -3335,7 +3369,7 @@
                             <div className="flex justify-between items-start gap-2">
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center space-x-1.5 mb-1 flex-wrap gap-y-1">
-                                  <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${row.completedFlag ? 'bg-emerald-700 text-white' : 'bg-stone-800 text-amber-300'}`}>#{seq}</span>
+                                  <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${row.completedFlag ? 'bg-emerald-700 text-white' : 'bg-stone-800 text-amber-300'}`}>{row.seqVal ? `순번 ${row.seqVal}` : `#${seq}`}</span>
                                   {row.completedFlag && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-emerald-700 text-white">완료</span>}
                                   {row.partialFlag && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-orange-500 text-white">부분 하차 · 남은 {Math.max(0, row.mySacksVal - row.doneSacksVal)}포{row.totalCasesVal > 0 ? `/${Math.max(0, row.totalCasesVal - row.doneCasesVal)}건` : ''}</span>}
                                   {row.isFixed && <Icon name="star" size={13} filled={true} className="text-amber-500" />}
@@ -3358,10 +3392,9 @@
                                     <button type="button" onClick={() => adjustMySacks(activeDoc, row.origIdx, 1)} className="w-5 h-5 rounded bg-[#e8dfd1] text-stone-700 font-black text-xs flex items-center justify-center">+</button>
                                   </div>
                                 )}
-                                <div className="flex gap-1 pt-1">
-                                  <button type="button" title="위로 이동" disabled={visibleIdxs.indexOf(row.origIdx) === 0} onClick={() => moveCheckedRow(activeDoc.id, fullOrderedIdxs, visibleIdxs, row.origIdx, -1)} className="w-7 h-6 rounded-lg bg-[#f4eee4] text-stone-700 text-xs font-black flex items-center justify-center disabled:opacity-30 active:scale-95">↑</button>
-                                  <button type="button" title="아래로 이동" disabled={visibleIdxs.indexOf(row.origIdx) === visibleIdxs.length - 1} onClick={() => moveCheckedRow(activeDoc.id, fullOrderedIdxs, visibleIdxs, row.origIdx, 1)} className="w-7 h-6 rounded-lg bg-[#f4eee4] text-stone-700 text-xs font-black flex items-center justify-center disabled:opacity-30 active:scale-95">↓</button>
-                                </div>
+                                <label className="flex items-center gap-1 pt-1 text-[10px] font-extrabold text-stone-500">순번
+                                  <input type="number" inputMode="numeric" min="1" placeholder="-" defaultValue={row.seqVal || ''} key={`seq-${row.origIdx}-${row.seqVal || ''}`} onBlur={(e) => setRowSeq(activeDoc, row.origIdx, e.target.value)} className="w-14 bg-[#f7f4ef] border border-[#d6cec2] rounded-lg px-1.5 py-1.5 text-center text-sm font-black text-stone-800 outline-none" />
+                                </label>
                               </div>
                             </div>
 
