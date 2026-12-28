@@ -369,21 +369,34 @@
     const ALL_REGIONS = ['제주시', '신제주', '서쪽', '동쪽', '서귀포', '미분류'];
 
     // 카카오내비 인텐트 직접 구성: SDK(Navi.start)는 패키지를 지정하지 않은 암시적 인텐트를 만들어
-    // 다른 앱(이즐 등)이 먼저 가로챌 수 있다. 패키지를 명시해 카카오내비로 바로 보낸다.
+    // 다른 앱(이즐 등)이 먼저 가로챌 수 있다. SDK가 만드는 URI 형식을 그대로 따르되
+    // package만 명시해 카카오내비로 바로 보낸다.
+    // SDK 원문 확인(인라인 SDK 2.7.2): 쿼리는 appkey·apiver·extras({KA: ...})·param(JSON)이고,
+    // 인텐트는 intent:kakaonavi-sdk://navigate?<쿼리>#Intent;S.browser_fallback_url=...;end; 형태다.
+    // extras가 빠지면 카카오내비가 'extras 정보 없음'으로 실행을 거부한다.
     const KAKAO_NAVI_PACKAGE = 'com.locnall.KimGiSa';
     const buildKakaoNaviIntentUri = (dest, viaPoints) => {
+      const ka = [
+        'sdk/' + ((window.Kakao && window.Kakao.VERSION) || '2.7.2'),
+        'os/javascript',
+        'sdk_type/javascript',
+        'lang/' + (navigator.language || ''),
+        'device/' + String(navigator.platform || '').replace(/ /g, '_'),
+        'origin/' + encodeURIComponent(location.protocol + '//' + location.hostname + (location.port ? ':' + location.port : ''))
+      ].join(' ');
       const param = {
         destination: { name: dest.name, x: dest.x, y: dest.y },
         option: { coord_type: 'wgs84', vehicle_type: 1, rpoption: 100, route_info: false },
         ...(viaPoints && viaPoints.length > 0 ? { via_list: viaPoints } : {})
       };
       const query = 'appkey=' + encodeURIComponent(KAKAO_JS_KEY)
-        + '&apiver=1.0'
+        + '&apiver=' + encodeURIComponent('1.0')
+        + '&extras=' + encodeURIComponent(JSON.stringify({ KA: ka }))
         + '&param=' + encodeURIComponent(JSON.stringify(param));
       const fallback = 'https://kakaonavi.kakao.com/launch/index.do?' + query;
-      return 'intent://navigate?' + query
-        + '#Intent;scheme=kakaonavi-sdk;package=' + KAKAO_NAVI_PACKAGE
-        + ';S.browser_fallback_url=' + encodeURIComponent(fallback) + ';end';
+      return 'intent:kakaonavi-sdk://navigate?' + query
+        + '#Intent;package=' + KAKAO_NAVI_PACKAGE
+        + ';S.browser_fallback_url=' + encodeURIComponent(fallback) + ';end;';
     };
 
     // 현재 연-월 (YYYY-MM)
