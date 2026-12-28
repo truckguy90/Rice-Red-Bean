@@ -368,6 +368,24 @@
     const LOCAL_DIRTY_KEY = 'rice_red_bean_dirty_v3';
     const ALL_REGIONS = ['제주시', '신제주', '서쪽', '동쪽', '서귀포', '미분류'];
 
+    // 카카오내비 인텐트 직접 구성: SDK(Navi.start)는 패키지를 지정하지 않은 암시적 인텐트를 만들어
+    // 다른 앱(이즐 등)이 먼저 가로챌 수 있다. 패키지를 명시해 카카오내비로 바로 보낸다.
+    const KAKAO_NAVI_PACKAGE = 'com.locnall.KimGiSa';
+    const buildKakaoNaviIntentUri = (dest, viaPoints) => {
+      const param = {
+        destination: { name: dest.name, x: dest.x, y: dest.y },
+        option: { coord_type: 'wgs84', vehicle_type: 1, rpoption: 100, route_info: false },
+        ...(viaPoints && viaPoints.length > 0 ? { via_list: viaPoints } : {})
+      };
+      const query = 'appkey=' + encodeURIComponent(KAKAO_JS_KEY)
+        + '&apiver=1.0'
+        + '&param=' + encodeURIComponent(JSON.stringify(param));
+      const fallback = 'https://kakaonavi.kakao.com/launch/index.do?' + query;
+      return 'intent://navigate?' + query
+        + '#Intent;scheme=kakaonavi-sdk;package=' + KAKAO_NAVI_PACKAGE
+        + ';S.browser_fallback_url=' + encodeURIComponent(fallback) + ';end';
+    };
+
     // 현재 연-월 (YYYY-MM)
     const getCurrentYearMonth = () => {
       const now = new Date();
@@ -602,18 +620,11 @@
       return (Number(row.sacks) || 0) + (Number(row.usSacks) || 0);
     };
 
-    // 하차 완료된 실제 포대 수량 (월별통계 및 내역조회 기준). 부분 하차(deliveredSacks)가 있으면 그 값을 우선.
-    // 건수만 입력된 경우(내린 포대 미입력)는 건수 비율로 포대를 환산한다.
-    // 예: 담당 50포, 전체 50건 중 5건 내림 -> 내린 포대 5포, 남은 45포.
+    // 하차 완료된 실제 포대 수량 (월별통계 및 내역조회 기준). 부분 하차(deliveredSacks)가 있으면 그 값을 우선
     const getEffectiveCompletedSacks = (row) => {
       if (!row) return 0;
       const mine = getEffectiveSelectedSacks(row) || ((Number(row.sacks) || 0) + (Number(row.usSacks) || 0));
-      const delivered = (row.deliveredSacks !== undefined && row.deliveredSacks !== null) ? (Number(row.deliveredSacks) || 0) : 0;
-      if (delivered > 0) return Math.max(0, Math.min(mine, delivered));
-      if (row.completed) return mine;
-      const totalCases = Number(row.totalCases) || 0;
-      const doneCases = Number(row.deliveredCases) || 0;
-      if (totalCases > 0 && doneCases > 0) return Math.max(0, Math.min(mine, Math.round(mine * Math.min(doneCases, totalCases) / totalCases)));
+      if (row.deliveredSacks !== undefined && row.deliveredSacks !== null) return Math.max(0, Math.min(mine, Number(row.deliveredSacks) || 0));
       if (!row.completed) return 0;
       return mine;
     };
@@ -654,27 +665,6 @@
       return Math.max(0, mine - done);
     };
     const getRowViewSacks = getRowRemainingSacks;
-    // 요약 카드 합계: 현재 필터(권역·일차·솔로/듀오)를 통과한 선택 행만, 총 포대는 남은 포대 기준.
-    // 부분 하차로 내린 포대는 남은 합계에서 빠지고 하차 완료 합계에 들어간다.
-    const getDeliverySummary = (rows) => {
-      const selected = (rows || []).filter(r => r.selectedFlag !== undefined ? r.selectedFlag : isRowSelected(r));
-      const remainingSacks = selected.reduce((acc, r) => acc + getRowRemainingSacks(r), 0);
-      const completedSacks = selected.reduce((acc, r) => acc + (r.doneSacksVal !== undefined ? (Number(r.doneSacksVal) || 0) : getEffectiveCompletedSacks(r)), 0);
-      const fixed = selected.filter(r => r.isFixed);
-      const duoCount = selected.filter(r => isRowViewDuo(r)).length;
-      const denom = remainingSacks + completedSacks;
-      return {
-        remainingSacks,
-        completedSacks,
-        places: selected.length,
-        completedPlaces: selected.filter(r => r.completedFlag !== undefined ? r.completedFlag : r.completed).length,
-        fixedCount: fixed.length,
-        fixedRemainingSacks: fixed.reduce((acc, r) => acc + getRowRemainingSacks(r), 0),
-        duoCount,
-        soloCount: selected.length - duoCount,
-        completionRate: denom > 0 ? Math.round((completedSacks / denom) * 100) : 0
-      };
-    };
     // 정렬 규칙: 순번 없는 행은 오름/내림 모두 뒤로, 동률이면 기존 순서(origIdx) 유지
     const sortRowsForView = (rows, mode) => {
       const list = [...(rows || [])];
@@ -1221,7 +1211,12 @@
         if (withCoord.length > 4) showToast('최대 4곳(경유지 3곳 + 목적지 1곳)까지 전달됩니다.', 'info');
         try {
           showToast('카카오내비를 실행합니다…', 'info');
-          window.Kakao.Navi.start({ name: dest.name, x: dest.x, y: dest.y, coordType: 'wgs84', ...(viaPoints.length > 0 ? { viaPoints } : {}) });
+          if (/android/i.test(navigator.userAgent || '')) {
+            // 패키지 명시 인텐트로 다른 앱이 가로채지 못하게 한다 (미설치 시 기존 런치 페이지로 폴백)
+            window.location.href = buildKakaoNaviIntentUri(dest, viaPoints);
+          } else {
+            window.Kakao.Navi.start({ name: dest.name, x: dest.x, y: dest.y, coordType: 'wgs84', ...(viaPoints.length > 0 ? { viaPoints } : {}) });
+          }
         } catch (e) {
           console.error('카카오내비 실행 실패:', e);
           showToast('카카오내비를 실행하지 못했습니다.', 'error');
@@ -3145,20 +3140,21 @@
               const dayFilterLabel = dayFilter === 'ALL' ? '전체' : (dayFilter === 'NONE' ? '미정' : `${dayFilter}일차`);
 
               const selectedFilteredRows = filteredRows.filter(r => r.selectedFlag);
-              // 요약 카드는 솔로/듀오 필터까지 통과한 행 기준, 총 포대는 남은 포대 기준
-              const summary = getDeliverySummary(applySoloDuoFilter(filteredRows, soloDuoFilter));
-              const selectedTotalSacks = summary.remainingSacks;
-              const completedTotalSacks = summary.completedSacks; // 부분 하차 포함
-              const fixedSelectedCount = summary.fixedCount;
-              const fixedSelectedSacks = summary.fixedRemainingSacks;
-              const selectedPlaces = summary.places;
-              const duoSelectedCount = summary.duoCount;
-              const soloSelectedCount = summary.soloCount;
-              const completedPlaces = summary.completedPlaces;
+              const completedFilteredRows = selectedFilteredRows.filter(r => r.completedFlag);
+
+              const selectedTotalSacks = selectedFilteredRows.reduce((acc, cur) => acc + cur.mySacksVal, 0);
+              const completedTotalSacks = selectedFilteredRows.reduce((acc, cur) => acc + cur.doneSacksVal, 0); // 부분 하차 포함
+              const fixedSelectedRows = selectedFilteredRows.filter(r => r.isFixed);
+              const fixedSelectedCount = fixedSelectedRows.length;
+              const fixedSelectedSacks = fixedSelectedRows.reduce((acc, cur) => acc + cur.mySacksVal, 0);
+              const selectedPlaces = selectedFilteredRows.length;
+              const duoSelectedCount = selectedFilteredRows.filter(r => r.isDuo).length;
+              const soloSelectedCount = selectedPlaces - duoSelectedCount;
+              const completedPlaces = completedFilteredRows.length;
 
               const targetIndices = viewRows.map(r => r.origIdx);
               const selectedTargetIndices = selectedFilteredRows.map(r => r.origIdx);
-              const completionRate = summary.completionRate;
+              const completionRate = selectedTotalSacks > 0 ? Math.round((completedTotalSacks / selectedTotalSacks) * 100) : 0;
 
               return (
                 <div className="space-y-3.5">
@@ -3249,7 +3245,7 @@
                     <div className="bg-stone-800 text-[#fdfbf7] p-4 rounded-[24px] shadow-md space-y-2.5">
                       <div className="grid grid-cols-2 gap-3">
                         <div>
-                          <p className="text-stone-400 text-[11px] font-bold mb-0.5">선택한 내 하차지 남은 포대 ({activeRegionFilter}{deliveryOnlyFixed ? ' · ★고정' : ''}{dayFilter !== 'ALL' ? ` · ${dayFilterLabel}` : ''}{soloDuoFilter !== 'ALL' ? ` · ${soloDuoFilter === 'SOLO' ? '솔로만' : '듀오만'}` : ''})</p>
+                          <p className="text-stone-400 text-[11px] font-bold mb-0.5">선택한 내 하차지 ({activeRegionFilter}{deliveryOnlyFixed ? ' · ★고정' : ''}{dayFilter !== 'ALL' ? ` · ${dayFilterLabel}` : ''})</p>
                           <div className="flex items-baseline space-x-1">
                             <span className="text-2xl font-black text-amber-400">{selectedTotalSacks}</span>
                             <span className="text-xs font-bold text-stone-200">포</span>

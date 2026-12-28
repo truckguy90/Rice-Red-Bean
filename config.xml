@@ -10,6 +10,7 @@
     <allow-intent href="tel:*" />
     <allow-intent href="intent:*" />
     <allow-intent href="kakaonavi:*" />
+    <allow-intent href="kakaonavi-sdk:*" />
     <allow-intent href="market:*" />
     <preference name="Orientation" value="portrait" />
     <preference name="Fullscreen" value="false" />
