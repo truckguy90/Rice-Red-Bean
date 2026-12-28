@@ -623,6 +623,52 @@
       return (a.origIdx ?? 0) - (b.origIdx ?? 0);
     });
 
+    // 솔로/듀오 보기 필터와 정렬 (보기만 변경, 저장 데이터 무변경)
+    // 듀오: 선택됐고 담당 포대(mySacks)가 전체보다 적은 행. 솔로: 선택됐고 듀오가 아닌 행.
+    const isRowViewDuo = (row) => {
+      if (!row) return false;
+      if (row.isDuo !== undefined) return Boolean(row.isDuo);
+      const total = (Number(row.sacks) || 0) + (Number(row.usSacks) || 0);
+      return Boolean(isRowSelected(row) && row.mySacks !== undefined && row.mySacks !== null && Number(row.mySacks) < total);
+    };
+    const applySoloDuoFilter = (rows, mode) => {
+      if (mode === 'DUO') return (rows || []).filter(r => isRowViewDuo(r));
+      if (mode === 'SOLO') return (rows || []).filter(r => (r.selectedFlag !== undefined ? r.selectedFlag : isRowSelected(r)) && !isRowViewDuo(r));
+      return [...(rows || [])];
+    };
+    const getRowViewSeq = (row) => (row && row.seqVal !== undefined) ? row.seqVal : getRowSeq(row);
+    // 남은 포대: 선택된 행은 담당 포대에서 내린 포대(부분 하차)를 뺀 수, 미선택 행은 전체 포대
+    const getRowRemainingSacks = (row) => {
+      if (!row) return 0;
+      const selected = row.selectedFlag !== undefined ? row.selectedFlag : isRowSelected(row);
+      if (!selected) return row.totalRowSacks !== undefined ? (Number(row.totalRowSacks) || 0) : ((Number(row.sacks) || 0) + (Number(row.usSacks) || 0));
+      const mine = row.mySacksVal !== undefined ? (Number(row.mySacksVal) || 0) : getEffectiveSelectedSacks(row);
+      const done = row.doneSacksVal !== undefined ? (Number(row.doneSacksVal) || 0) : getEffectiveCompletedSacks(row);
+      return Math.max(0, mine - done);
+    };
+    const getRowViewSacks = getRowRemainingSacks;
+    // 정렬 규칙: 순번 없는 행은 오름/내림 모두 뒤로, 동률이면 기존 순서(origIdx) 유지
+    const sortRowsForView = (rows, mode) => {
+      const list = [...(rows || [])];
+      const byOrig = (a, b) => (a.origIdx ?? 0) - (b.origIdx ?? 0);
+      if (mode === 'seqDesc') return list.sort((a, b) => {
+        const sa = getRowViewSeq(a), sb = getRowViewSeq(b);
+        if (sa !== null && sb !== null && sa !== sb) return sb - sa;
+        if (sa !== null && sb === null) return -1;
+        if (sa === null && sb !== null) return 1;
+        return byOrig(a, b);
+      });
+      if (mode === 'sacksDesc') return list.sort((a, b) => (getRowViewSacks(b) - getRowViewSacks(a)) || byOrig(a, b));
+      if (mode === 'sacksAsc') return list.sort((a, b) => (getRowViewSacks(a) - getRowViewSacks(b)) || byOrig(a, b));
+      return list.sort((a, b) => {
+        const sa = getRowViewSeq(a), sb = getRowViewSeq(b);
+        if (sa !== null && sb !== null && sa !== sb) return sa - sb;
+        if (sa !== null && sb === null) return -1;
+        if (sa === null && sb !== null) return 1;
+        return byOrig(a, b);
+      });
+    };
+
     // 부분 하차 여부: 일부만 내리고 남은 포대/건이 있는 상태
     const isPartialDelivery = (row) => {
       if (!row) return false;
@@ -902,8 +948,10 @@
       const [dayFilter, setDayFilter] = useState('ALL'); // 일차 필터: 'ALL' | 'NONE'(미정) | 일차 숫자
       const [dayPickRow, setDayPickRow] = useState(null); // 체크 직후 일차 선택이 펼쳐진 행 origIdx
       const [extraDayMax, setExtraDayMax] = useState(DAY_BASE_MAX); // 'n일차 추가'로 늘린 최대 일차
+      const [soloDuoFilter, setSoloDuoFilter] = useState('ALL'); // 솔로/듀오 보기: 'ALL' | 'SOLO' | 'DUO'
+      const [listSort, setListSort] = useState('seqAsc'); // 정렬 보기: 'seqAsc' | 'seqDesc' | 'sacksDesc' | 'sacksAsc'
       // 문서를 바꾸면 일차 필터·선택 초기화
-      useEffect(() => { setDayFilter('ALL'); setDayPickRow(null); setExtraDayMax(DAY_BASE_MAX); }, [selectedDeliveryDocId]);
+      useEffect(() => { setDayFilter('ALL'); setDayPickRow(null); setExtraDayMax(DAY_BASE_MAX); setSoloDuoFilter('ALL'); setListSort('seqAsc'); }, [selectedDeliveryDocId]);
       const [statsItemFilter, setStatsItemFilter] = useState('ALL'); // 월별통계 품목 필터 'ALL' | '쌀' | '팥'
       const [checkedOrder, setCheckedOrder] = useState(() => {
         try { const saved = localStorage.getItem(CHECKED_ORDER_KEY); return saved ? JSON.parse(saved) : {}; } catch (e) { return {}; }
@@ -3042,6 +3090,7 @@
                   totalRowSacks,
                   mySacksVal,
                   doneSacksVal,
+                  remainingSacksVal: selectedFlag ? Math.max(0, mySacksVal - doneSacksVal) : totalRowSacks,
                   partialFlag: isPartialDelivery(r),
                   seqVal: getRowSeq(r),
                   totalCasesVal: Number(r.totalCases) || 0,
@@ -3062,6 +3111,9 @@
               allRows.forEach(r => { if (r.dayVal) dayCounts[r.dayVal] = (dayCounts[r.dayVal] || 0) + 1; else dayCounts.NONE += 1; });
               const applyDayFilter = (rows) => dayFilter === 'ALL' ? rows : rows.filter(r => dayFilter === 'NONE' ? !r.dayVal : r.dayVal === dayFilter);
               const filteredRows = applyDayFilter(deliveryOnlyFixed ? fixedRegionRows : regionFilteredRows);
+              // 솔로/듀오 필터 + 정렬 보기 (하차지 선택·체크한 목록에만 적용, 저장 데이터 무변경)
+              const viewRows = sortRowsForView(applySoloDuoFilter(filteredRows, soloDuoFilter), listSort);
+              const soloDuoCounts = { ALL: filteredRows.length, SOLO: applySoloDuoFilter(filteredRows, 'SOLO').length, DUO: applySoloDuoFilter(filteredRows, 'DUO').length };
               const dayFilterLabel = dayFilter === 'ALL' ? '전체' : (dayFilter === 'NONE' ? '미정' : `${dayFilter}일차`);
 
               const selectedFilteredRows = filteredRows.filter(r => r.selectedFlag);
@@ -3077,7 +3129,7 @@
               const soloSelectedCount = selectedPlaces - duoSelectedCount;
               const completedPlaces = completedFilteredRows.length;
 
-              const targetIndices = filteredRows.map(r => r.origIdx);
+              const targetIndices = viewRows.map(r => r.origIdx);
               const selectedTargetIndices = selectedFilteredRows.map(r => r.origIdx);
               const completionRate = selectedTotalSacks > 0 ? Math.round((completedTotalSacks / selectedTotalSacks) * 100) : 0;
 
@@ -3123,6 +3175,21 @@
                         {[['ALL', '전체'], ['NONE', '미정'], ...dayOptions.map(d => [d, `${d}일차`])].map(([val, label]) => (
                           <button key={String(val)} type="button" onClick={() => setDayFilter(val)} className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-extrabold shrink-0 transition ${dayFilter === val ? 'bg-sky-700 text-white shadow-sm' : 'bg-sky-50 text-sky-800 border border-sky-100'}`}>{label} ({dayCounts[val]})</button>
                         ))}
+                      </div>
+                    )}
+
+                    {activeDoc && (
+                      <div className="space-y-1.5">
+                        <div className="flex gap-1.5 flex-wrap" aria-label="솔로 듀오 필터">
+                          {[['ALL', '전체'], ['SOLO', '솔로만'], ['DUO', '듀오만']].map(([val, label]) => (
+                            <button key={val} type="button" onClick={() => setSoloDuoFilter(val)} className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-extrabold shrink-0 transition ${soloDuoFilter === val ? 'bg-amber-600 text-white shadow-sm' : 'bg-amber-50 text-amber-900 border border-amber-100'}`}>{label} ({soloDuoCounts[val]})</button>
+                          ))}
+                        </div>
+                        <div className="flex gap-1.5 flex-wrap" aria-label="정렬 보기">
+                          {[['seqAsc', '순번 오름차순'], ['seqDesc', '순번 내림차순'], ['sacksDesc', '포대 많은 순'], ['sacksAsc', '포대 적은 순']].map(([val, label]) => (
+                            <button key={val} type="button" onClick={() => setListSort(val)} className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-extrabold shrink-0 transition ${listSort === val ? 'bg-stone-800 text-white shadow-sm' : 'bg-[#f4eee4] text-stone-600'}`}>{label}</button>
+                          ))}
+                        </div>
                       </div>
                     )}
 
@@ -3188,7 +3255,7 @@
                   {activeDoc && (
                     <div className="grid grid-cols-4 gap-1.5 bg-[#e6dfd5] p-1 rounded-2xl">
                       <button onClick={() => setDeliveryViewMode('table')} className={`py-2.5 rounded-xl text-[11px] font-extrabold flex items-center justify-center transition ${deliveryViewMode === 'table' ? 'bg-[#fffdfa] text-stone-800 shadow-sm' : 'text-stone-500'}`}>
-                        <Icon name="table" size={14} className="mr-1" />1. 하차지 선택 ({filteredRows.length}곳)
+                        <Icon name="table" size={14} className="mr-1" />1. 하차지 선택 ({viewRows.length}곳)
                       </button>
                       <button onClick={() => setDeliveryViewMode('checked_list')} className={`py-2.5 rounded-xl text-[11px] font-extrabold flex items-center justify-center transition ${deliveryViewMode === 'checked_list' ? 'bg-[#fffdfa] text-emerald-800 shadow-sm' : 'text-stone-500'}`}>
                         <Icon name="list-checks" size={14} className="mr-1" />2. 체크한 목록 ({selectedPlaces}곳)
@@ -3213,7 +3280,7 @@
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#f4eee4] text-xs">
-                          {filteredRows.map((row) => (
+                          {viewRows.map((row) => (
                             <React.Fragment key={row.origIdx}>
                             <tr
                               onClick={() => toggleDeliverySelect(activeDoc, row.origIdx)}
@@ -3248,14 +3315,14 @@
                               <td className="py-3 px-1.5 text-center" onClick={(e) => { if (row.isDuo) e.stopPropagation(); }}>
                                 {row.isDuo ? (
                                   <div className="flex flex-col items-center space-y-1">
-                                    <div><span className="text-base font-black text-amber-700">{row.mySacksVal}</span><span className="text-[10px] font-bold text-stone-400">/{row.totalRowSacks}포</span></div>
+                                    <div><span className="text-base font-black text-orange-600">{row.remainingSacksVal}</span><span className="text-[10px] font-extrabold text-orange-500">포 남음</span><span className="text-[10px] font-bold text-stone-400"> /전체 {row.totalRowSacks}포</span></div>
                                     <div className="flex items-center space-x-1">
                                       <button type="button" onClick={() => adjustMySacks(activeDoc, row.origIdx, -1)} className="w-5 h-5 rounded bg-[#e8dfd1] text-stone-700 font-black text-xs flex items-center justify-center ">-</button>
                                       <button type="button" onClick={() => adjustMySacks(activeDoc, row.origIdx, 1)} className="w-5 h-5 rounded bg-[#e8dfd1] text-stone-700 font-black text-xs flex items-center justify-center ">+</button>
                                     </div>
                                   </div>
                                 ) : (
-                                  <div><span className={`text-base font-black ${row.selectedFlag ? 'text-amber-700' : 'text-rose-700'}`}>{row.totalRowSacks}</span><span className="text-[11px] font-bold ml-0.5">포</span></div>
+                                  <div><span className={`text-base font-black ${row.selectedFlag ? 'text-orange-600' : 'text-rose-700'}`}>{row.remainingSacksVal}</span><span className={`text-[11px] font-extrabold ml-0.5 ${row.selectedFlag ? 'text-orange-500' : ''}`}>{row.selectedFlag ? '포 남음' : '포'}</span>{row.selectedFlag && row.remainingSacksVal !== row.totalRowSacks && <span className="text-[10px] font-bold text-stone-400"> /전체 {row.totalRowSacks}포</span>}</div>
                                 )}
                               </td>
                               <td className="py-3 px-3 text-center" onClick={(e) => e.stopPropagation()}>
@@ -3293,7 +3360,7 @@
                             )}
                             </React.Fragment>
                           ))}
-                          {filteredRows.length === 0 && <tr><td colSpan="3" className="py-8 text-center text-stone-400">해당 조건(권역·일차)에 맞는 하차지가 없습니다.</td></tr>}
+                          {viewRows.length === 0 && <tr><td colSpan="3" className="py-8 text-center text-stone-400">해당 조건(권역·일차·솔로/듀오)에 맞는 하차지가 없습니다.</td></tr>}
                         </tbody>
                       </table>
                     </div>
@@ -3321,7 +3388,7 @@
                                     <input type="checkbox" checked={dayPickRow === row.origIdx} onChange={() => setDayPickRow(dayPickRow === row.origIdx ? null : row.origIdx)} className="w-6 h-6 accent-sky-700 rounded-lg shrink-0" />
                                     <span className="text-[10px] px-1.5 py-0.5 rounded font-bold shrink-0 bg-[#ede8df] text-stone-600">{row.resolvedRegion}</span>
                                     <span className="font-extrabold text-sm text-stone-800 truncate">{row.name}</span>
-                                    <span className="text-[11px] font-bold text-stone-400 shrink-0">{row.totalRowSacks}포</span>
+                                    <span className={`text-[11px] font-extrabold shrink-0 ${row.selectedFlag ? 'text-orange-600' : 'text-stone-400'}`}>{row.remainingSacksVal}포{row.selectedFlag ? ' 남음' : ''}</span>
                                     {row.partialFlag && <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 shrink-0">부분 하차</span>}
                                   </label>
                                   {dayPickRow === row.origIdx && (
@@ -3348,8 +3415,11 @@
                   )}
 
                   {activeDoc && deliveryViewMode === 'checked_list' && (() => {
-                    const orderedIdxs = getOrderedCheckedIdxs(activeDoc.id, selectedFilteredRows);
-                    const orderedRows = orderedIdxs.map(i => selectedFilteredRows.find(r => r.origIdx === i)).filter(Boolean);
+                    const checkedViewRows = applySoloDuoFilter(selectedFilteredRows, soloDuoFilter);
+                    // 순번 오름차순은 기존 체크 순서(순번 우선) 유지, 그 외 정렬은 보기 정렬 적용
+                    const orderedRows = listSort === 'seqAsc'
+                      ? getOrderedCheckedIdxs(activeDoc.id, checkedViewRows).map(i => checkedViewRows.find(r => r.origIdx === i)).filter(Boolean)
+                      : sortRowsForView(checkedViewRows, listSort);
                     const fullOrderedIdxs = getOrderedCheckedIdxs(activeDoc.id, allRows.filter(r => r.selectedFlag));
                     // 완료 항목도 제자리 유지: 하나의 통합 목록으로 렌더링 (섹션 분리 없음)
                     const remainingRows = orderedRows.filter(r => !r.completedFlag);
@@ -3383,8 +3453,9 @@
 
                               <div className="text-right shrink-0 flex flex-col items-end space-y-1">
                                 <div>
-                                  <span className={`text-lg font-black ${row.completedFlag ? 'text-emerald-700' : 'text-amber-700'}`}>{row.mySacksVal}</span>
-                                  <span className="text-xs font-bold text-stone-600 ml-0.5">{row.isDuo ? `/${row.totalRowSacks}포` : '포'}</span>
+                                  <span className={`text-lg font-black ${row.completedFlag ? 'text-emerald-700' : 'text-orange-600'}`}>{row.remainingSacksVal}</span>
+                                  <span className={`text-xs font-extrabold ml-0.5 ${row.completedFlag ? 'text-emerald-700' : 'text-orange-500'}`}>{row.completedFlag ? '포 남음' : '포 남음'}</span>
+                                  <div className="text-[10px] font-bold text-stone-400">담당 {row.mySacksVal}포{row.isDuo ? ` / 전체 ${row.totalRowSacks}포` : ''}</div>
                                 </div>
                                 {row.isDuo && (
                                   <div className="flex items-center space-x-1">
@@ -3447,6 +3518,10 @@
                         {selectedFilteredRows.length === 0 ? (
                           <div className="bg-[#fffdfa] rounded-[24px] p-10 text-center border border-[#e6dfd5] text-stone-400 text-xs leading-relaxed">
                             선택된 하차지가 없습니다.<br/>[1. 하차지 선택] 표에서 내가 갈 곳을 선택하거나<br/>상단의 <b>[★ 고정 방문업체 한 번에 선택]</b>을 눌러주세요.
+                          </div>
+                        ) : orderedRows.length === 0 ? (
+                          <div className="bg-[#fffdfa] rounded-[24px] p-10 text-center border border-[#e6dfd5] text-stone-400 text-xs leading-relaxed">
+                            솔로/듀오 필터에 맞는 체크한 하차지가 없습니다.
                           </div>
                         ) : (
                           <React.Fragment>
