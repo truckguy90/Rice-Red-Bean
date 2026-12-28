@@ -620,11 +620,18 @@
       return (Number(row.sacks) || 0) + (Number(row.usSacks) || 0);
     };
 
-    // 하차 완료된 실제 포대 수량 (월별통계 및 내역조회 기준). 부분 하차(deliveredSacks)가 있으면 그 값을 우선
+    // 하차 완료된 실제 포대 수량 (월별통계 및 내역조회 기준). 부분 하차(deliveredSacks)가 있으면 그 값을 우선.
+    // 건수만 입력된 경우(내린 포대 미입력)는 건수 비율로 포대를 환산한다.
+    // 예: 담당 50포, 전체 50건 중 5건 내림 -> 내린 포대 5포, 남은 45포.
     const getEffectiveCompletedSacks = (row) => {
       if (!row) return 0;
       const mine = getEffectiveSelectedSacks(row) || ((Number(row.sacks) || 0) + (Number(row.usSacks) || 0));
-      if (row.deliveredSacks !== undefined && row.deliveredSacks !== null) return Math.max(0, Math.min(mine, Number(row.deliveredSacks) || 0));
+      const delivered = (row.deliveredSacks !== undefined && row.deliveredSacks !== null) ? (Number(row.deliveredSacks) || 0) : 0;
+      if (delivered > 0) return Math.max(0, Math.min(mine, delivered));
+      if (row.completed) return mine;
+      const totalCases = Number(row.totalCases) || 0;
+      const doneCases = Number(row.deliveredCases) || 0;
+      if (totalCases > 0 && doneCases > 0) return Math.max(0, Math.min(mine, Math.round(mine * Math.min(doneCases, totalCases) / totalCases)));
       if (!row.completed) return 0;
       return mine;
     };
@@ -665,6 +672,27 @@
       return Math.max(0, mine - done);
     };
     const getRowViewSacks = getRowRemainingSacks;
+    // 요약 카드 합계: 현재 필터(권역·일차·솔로/듀오)를 통과한 선택 행만, 총 포대는 남은 포대 기준.
+    // 부분 하차로 내린 포대는 남은 합계에서 빠지고 하차 완료 합계에 들어간다.
+    const getDeliverySummary = (rows) => {
+      const selected = (rows || []).filter(r => r.selectedFlag !== undefined ? r.selectedFlag : isRowSelected(r));
+      const remainingSacks = selected.reduce((acc, r) => acc + getRowRemainingSacks(r), 0);
+      const completedSacks = selected.reduce((acc, r) => acc + (r.doneSacksVal !== undefined ? (Number(r.doneSacksVal) || 0) : getEffectiveCompletedSacks(r)), 0);
+      const fixed = selected.filter(r => r.isFixed);
+      const duoCount = selected.filter(r => isRowViewDuo(r)).length;
+      const denom = remainingSacks + completedSacks;
+      return {
+        remainingSacks,
+        completedSacks,
+        places: selected.length,
+        completedPlaces: selected.filter(r => r.completedFlag !== undefined ? r.completedFlag : r.completed).length,
+        fixedCount: fixed.length,
+        fixedRemainingSacks: fixed.reduce((acc, r) => acc + getRowRemainingSacks(r), 0),
+        duoCount,
+        soloCount: selected.length - duoCount,
+        completionRate: denom > 0 ? Math.round((completedSacks / denom) * 100) : 0
+      };
+    };
     // 정렬 규칙: 순번 없는 행은 오름/내림 모두 뒤로, 동률이면 기존 순서(origIdx) 유지
     const sortRowsForView = (rows, mode) => {
       const list = [...(rows || [])];
@@ -3140,21 +3168,20 @@
               const dayFilterLabel = dayFilter === 'ALL' ? '전체' : (dayFilter === 'NONE' ? '미정' : `${dayFilter}일차`);
 
               const selectedFilteredRows = filteredRows.filter(r => r.selectedFlag);
-              const completedFilteredRows = selectedFilteredRows.filter(r => r.completedFlag);
-
-              const selectedTotalSacks = selectedFilteredRows.reduce((acc, cur) => acc + cur.mySacksVal, 0);
-              const completedTotalSacks = selectedFilteredRows.reduce((acc, cur) => acc + cur.doneSacksVal, 0); // 부분 하차 포함
-              const fixedSelectedRows = selectedFilteredRows.filter(r => r.isFixed);
-              const fixedSelectedCount = fixedSelectedRows.length;
-              const fixedSelectedSacks = fixedSelectedRows.reduce((acc, cur) => acc + cur.mySacksVal, 0);
-              const selectedPlaces = selectedFilteredRows.length;
-              const duoSelectedCount = selectedFilteredRows.filter(r => r.isDuo).length;
-              const soloSelectedCount = selectedPlaces - duoSelectedCount;
-              const completedPlaces = completedFilteredRows.length;
+              // 요약 카드는 솔로/듀오 필터까지 통과한 행 기준, 총 포대는 남은 포대 기준
+              const summary = getDeliverySummary(applySoloDuoFilter(filteredRows, soloDuoFilter));
+              const selectedTotalSacks = summary.remainingSacks;
+              const completedTotalSacks = summary.completedSacks; // 부분 하차 포함
+              const fixedSelectedCount = summary.fixedCount;
+              const fixedSelectedSacks = summary.fixedRemainingSacks;
+              const selectedPlaces = summary.places;
+              const duoSelectedCount = summary.duoCount;
+              const soloSelectedCount = summary.soloCount;
+              const completedPlaces = summary.completedPlaces;
 
               const targetIndices = viewRows.map(r => r.origIdx);
               const selectedTargetIndices = selectedFilteredRows.map(r => r.origIdx);
-              const completionRate = selectedTotalSacks > 0 ? Math.round((completedTotalSacks / selectedTotalSacks) * 100) : 0;
+              const completionRate = summary.completionRate;
 
               return (
                 <div className="space-y-3.5">
@@ -3245,7 +3272,7 @@
                     <div className="bg-stone-800 text-[#fdfbf7] p-4 rounded-[24px] shadow-md space-y-2.5">
                       <div className="grid grid-cols-2 gap-3">
                         <div>
-                          <p className="text-stone-400 text-[11px] font-bold mb-0.5">선택한 내 하차지 ({activeRegionFilter}{deliveryOnlyFixed ? ' · ★고정' : ''}{dayFilter !== 'ALL' ? ` · ${dayFilterLabel}` : ''})</p>
+                          <p className="text-stone-400 text-[11px] font-bold mb-0.5">선택한 내 하차지 남은 포대 ({activeRegionFilter}{deliveryOnlyFixed ? ' · ★고정' : ''}{dayFilter !== 'ALL' ? ` · ${dayFilterLabel}` : ''}{soloDuoFilter !== 'ALL' ? ` · ${soloDuoFilter === 'SOLO' ? '솔로만' : '듀오만'}` : ''})</p>
                           <div className="flex items-baseline space-x-1">
                             <span className="text-2xl font-black text-amber-400">{selectedTotalSacks}</span>
                             <span className="text-xs font-bold text-stone-200">포</span>
